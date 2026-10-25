@@ -13,9 +13,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use gitguard_core::{GitGuardError, Result};
 
-use crate::event::AuditEvent;
+use crate::event::{AuditEvent, IdentityAuditEvent};
 
 /// 审计文件名，与 `config.json` 放在同一目录。
 pub const AUDIT_FILE_NAME: &str = "audit.jsonl";
@@ -39,10 +41,23 @@ pub fn audit_file_path(config_dir: &Path) -> PathBuf {
     config_dir.join(AUDIT_FILE_NAME)
 }
 
-/// 追加一条事件并立即刷盘。
+/// 追加一条推送确认事件并立即刷盘。
 ///
 /// 目录不存在时自动创建；Unix 上文件权限固定为 `0600`。
 pub fn append_event_to(path: &Path, event: &AuditEvent) -> Result<()> {
+    append_line(path, event)
+}
+
+/// 追加一条身份 / 绑定变更事件。
+///
+/// 与推送事件共用一个 JSONL 文件，靠行上的 `line_kind` 标记区分；
+/// 写入失败同样只向上返回错误，调用方不得因此改变配置结果或退出码。
+pub fn append_identity_event_to(path: &Path, event: &IdentityAuditEvent) -> Result<()> {
+    append_line(path, event)
+}
+
+/// 把一条记录序列化成单行 JSON 后追加到审计文件。
+fn append_line(path: &Path, event: &impl Serialize) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         GitGuardError::Internal(format!(
             "audit path {} has no parent directory",
@@ -99,8 +114,10 @@ fn open_private_append(path: &Path) -> Result<File> {
 /// 读取审计文件的尾部。
 #[derive(Debug, Default)]
 pub struct AuditTail {
-    /// 事件按「旧 → 新」排列，最多 `limit` 条。
+    /// 推送确认事件按「旧 → 新」排列，最多 `limit` 条。
     pub events: Vec<AuditEvent>,
+    /// 身份 / 绑定变更事件，同样按「旧 → 新」排列。
+    pub identity_events: Vec<IdentityAuditEvent>,
     /// 无法解析的完整行数量（截断出来的半行不计入）。
     pub skipped_lines: usize,
     /// 文件超过读取上限，只读取了尾部。
@@ -146,7 +163,10 @@ pub fn enforce_retention_at(path: &Path, now_epoch_secs: u64) -> Result<()> {
             continue;
         }
         match parse_line(line) {
-            Some(event) if event.timestamp_epoch_secs >= cutoff => kept.push(line),
+            Some(AuditLine::Push(event)) if event.timestamp_epoch_secs >= cutoff => kept.push(line),
+            Some(AuditLine::Identity(event)) if event.timestamp_epoch_secs >= cutoff => {
+                kept.push(line)
+            }
             _ => removed_any = true,
         }
     }
@@ -176,6 +196,7 @@ fn parse_tail(bytes: &[u8], limit: usize, truncated: bool) -> AuditTail {
         ..AuditTail::default()
     };
     let mut events = Vec::new();
+    let mut identity_events = Vec::new();
 
     let mut lines = bytes.split(|byte| *byte == b'\n');
     if truncated {
@@ -187,7 +208,8 @@ fn parse_tail(bytes: &[u8], limit: usize, truncated: bool) -> AuditTail {
             continue;
         }
         match parse_line(line) {
-            Some(event) => events.push(event),
+            Some(AuditLine::Push(event)) => events.push(event),
+            Some(AuditLine::Identity(event)) => identity_events.push(event),
             None => tail.skipped_lines += 1,
         }
     }
@@ -195,14 +217,37 @@ fn parse_tail(bytes: &[u8], limit: usize, truncated: bool) -> AuditTail {
     if events.len() > limit {
         events.drain(0..events.len() - limit);
     }
+    if identity_events.len() > limit {
+        identity_events.drain(0..identity_events.len() - limit);
+    }
     tail.events = events;
+    tail.identity_events = identity_events;
     tail
 }
 
-/// 解析一行 JSONL；非法 UTF-8 或结构不完整都返回 `None`。
-fn parse_line(line: &[u8]) -> Option<AuditEvent> {
+/// 一行 JSONL 解析出的记录类型。
+enum AuditLine {
+    /// 推送确认事件（历史格式，没有 `line_kind` 标记）。
+    Push(AuditEvent),
+    /// 身份 / 绑定变更事件（带 `line_kind: "identity"`）。
+    Identity(IdentityAuditEvent),
+}
+
+/// 解析一行 JSONL。
+///
+/// 先按推送事件解，不行再按身份事件解；两种都不匹配（或 `line_kind` 不是
+/// 已知标记）都返回 `None` 计入坏行——绝不猜内容。
+fn parse_line(line: &[u8]) -> Option<AuditLine> {
     let text = std::str::from_utf8(line).ok()?;
-    serde_json::from_str(text).ok()
+    if let Ok(event) = serde_json::from_str::<AuditEvent>(text) {
+        return Some(AuditLine::Push(event));
+    }
+    let event = serde_json::from_str::<IdentityAuditEvent>(text).ok()?;
+    if event.is_identity_line() {
+        Some(AuditLine::Identity(event))
+    } else {
+        None
+    }
 }
 
 /// 读取文件（最多 `max_bytes` 字节）。
@@ -348,7 +393,9 @@ fn restrict_permissions(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{reason, AuditChannel, AuditEventKind, AuditResult, AuditSubject};
+    use crate::event::{
+        reason, AuditChannel, AuditEventKind, AuditResult, AuditSubject, IdentityAuditAction,
+    };
 
     fn tempdir() -> tempfile::TempDir {
         tempfile::tempdir().expect("temporary directory should be created")
@@ -362,6 +409,17 @@ mod tests {
             reason::CONFIRMATION_REQUIRED,
             None,
             AuditChannel::Desktop,
+        )
+    }
+
+    fn identity_at(timestamp_epoch_secs: u64, action: IdentityAuditAction) -> IdentityAuditEvent {
+        IdentityAuditEvent::new(
+            timestamp_epoch_secs,
+            action,
+            "ok",
+            Some("工作邮箱"),
+            Some("identity-1"),
+            Some("repository-1"),
         )
     }
 
@@ -429,6 +487,78 @@ mod tests {
         let tail = read_events_from(&path, 10).expect("read audit log");
         assert_eq!(tail.events.len(), 1);
         assert_eq!(tail.skipped_lines, 1);
+    }
+
+    #[test]
+    fn push_and_identity_lines_are_dispatched_by_shape() {
+        let dir = tempdir();
+        let path = audit_file_path(dir.path());
+        let push = event_at(1_700_000_000, AuditEventKind::Confirmed);
+        let identity = identity_at(1_700_000_001, IdentityAuditAction::IdentityCreated);
+        append_event_to(&path, &push).expect("append push line");
+        append_identity_event_to(&path, &identity).expect("append identity line");
+
+        let tail = read_events_from(&path, 10).expect("read audit log");
+        assert_eq!(tail.events, vec![push]);
+        assert_eq!(tail.identity_events, vec![identity]);
+        assert_eq!(tail.skipped_lines, 0);
+    }
+
+    #[test]
+    fn a_line_with_an_unknown_marker_counts_as_malformed() {
+        let dir = tempdir();
+        let path = audit_file_path(dir.path());
+        let identity = identity_at(1_700_000_000, IdentityAuditAction::IdentityCreated);
+        append_identity_event_to(&path, &identity).expect("append identity line");
+        {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .expect("open audit log");
+            file.write_all(b"{\"line_kind\":\"other\",\"timestamp_epoch_secs\":1,\"action\":\"identity_created\",\"result_code\":\"ok\"}\n")
+                .expect("write unknown marker");
+        }
+
+        let tail = read_events_from(&path, 10).expect("read audit log");
+        assert!(tail.events.is_empty());
+        assert_eq!(tail.identity_events, vec![identity]);
+        assert_eq!(tail.skipped_lines, 1);
+    }
+
+    #[test]
+    fn identity_events_follow_their_own_read_limit() {
+        let dir = tempdir();
+        let path = audit_file_path(dir.path());
+        for index in 0..4 {
+            append_identity_event_to(
+                &path,
+                &identity_at(1_700_000_000 + index, IdentityAuditAction::IdentityUpdated),
+            )
+            .expect("append");
+        }
+
+        let tail = read_events_from(&path, 1).expect("read tail");
+        assert_eq!(tail.identity_events.len(), 1);
+        assert_eq!(tail.identity_events[0].timestamp_epoch_secs, 1_700_000_003);
+    }
+
+    #[test]
+    fn retention_keeps_fresh_identity_lines() {
+        let dir = tempdir();
+        let path = audit_file_path(dir.path());
+        let now = 1_700_000_000;
+        let expired = identity_at(
+            now - RETENTION_DAYS * SECONDS_PER_DAY - 1,
+            IdentityAuditAction::IdentityDisabled,
+        );
+        let fresh = identity_at(now, IdentityAuditAction::IdentityEnabled);
+        append_identity_event_to(&path, &expired).expect("append expired");
+        append_identity_event_to(&path, &fresh).expect("append fresh");
+
+        enforce_retention_at(&path, now).expect("apply retention");
+
+        let tail = read_events_from(&path, 10).expect("read after cleanup");
+        assert_eq!(tail.identity_events, vec![fresh]);
     }
 
     #[test]

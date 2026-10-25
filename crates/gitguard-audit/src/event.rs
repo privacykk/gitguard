@@ -195,6 +195,102 @@ pub fn sanitize_code(code: &str) -> String {
     }
 }
 
+/// 身份与仓库绑定变更的事件类型。
+///
+/// 这类事件记录的是「配置怎么变了」，与一次推送能否放行无关；
+/// 审计里有没有这些记录都不能被用来推断推送结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityAuditAction {
+    /// 新增一个提交身份。
+    IdentityCreated,
+    /// 修改已有提交身份的定义。
+    IdentityUpdated,
+    /// 删除提交身份（含带替代身份的换绑）。
+    IdentityRemoved,
+    /// 启用提交身份。
+    IdentityEnabled,
+    /// 停用提交身份。
+    IdentityDisabled,
+    /// 修改全局默认身份。
+    IdentityDefaultChanged,
+    /// 仓库绑定或切换了提交身份。
+    RepositoryBound,
+    /// 仓库解除了身份绑定（回到继承模式）。
+    RepositoryUnbound,
+}
+
+impl IdentityAuditAction {
+    /// 稳定的字符串形式，界面与诊断只依赖这些字符串。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IdentityCreated => "identity_created",
+            Self::IdentityUpdated => "identity_updated",
+            Self::IdentityRemoved => "identity_removed",
+            Self::IdentityEnabled => "identity_enabled",
+            Self::IdentityDisabled => "identity_disabled",
+            Self::IdentityDefaultChanged => "identity_default_changed",
+            Self::RepositoryBound => "repository_bound",
+            Self::RepositoryUnbound => "repository_unbound",
+        }
+    }
+}
+
+/// 身份变更行上的固定类型标记；读取端靠它区分推送事件与身份事件。
+pub const IDENTITY_LINE_KIND: &str = "identity";
+
+/// 一条身份 / 绑定变更事件，对应 `audit.jsonl` 里带 `line_kind: "identity"` 的一行。
+///
+/// 只写展示用的标签与稳定码：不写邮箱以外的身份信息以外的敏感内容，
+/// 不写 Token、私钥或含凭据的 URL；`target_label` 与 `repository_id` 写入前都脱敏。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityAuditEvent {
+    /// 行类型标记，固定为 [`IDENTITY_LINE_KIND`]。
+    pub line_kind: String,
+    /// 事件时间（Unix epoch 秒）。
+    pub timestamp_epoch_secs: u64,
+    /// 动作类型。
+    pub action: IdentityAuditAction,
+    /// 结果稳定码（如 `ok`、`identity_in_use`）。
+    pub result_code: String,
+    /// 操作对象的展示名（已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_label: Option<String>,
+    /// 操作对象的 id（身份 id 或仓库 id，已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    /// 涉及的仓库 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+}
+
+impl IdentityAuditEvent {
+    /// 构造一条身份变更事件；文本字段在构造时完成脱敏，结果码走白名单收窄。
+    pub fn new(
+        timestamp_epoch_secs: u64,
+        action: IdentityAuditAction,
+        result_code: &str,
+        target_label: Option<&str>,
+        target_id: Option<&str>,
+        repository_id: Option<&str>,
+    ) -> Self {
+        Self {
+            line_kind: IDENTITY_LINE_KIND.to_string(),
+            timestamp_epoch_secs,
+            action,
+            result_code: sanitize_code(result_code),
+            target_label: target_label.map(redact_field),
+            target_id: target_id.map(redact_field),
+            repository_id: repository_id.map(redact_field),
+        }
+    }
+
+    /// 是否为身份行；解析失败或标记不匹配时读取端会把它计入坏行。
+    pub fn is_identity_line(&self) -> bool {
+        self.line_kind == IDENTITY_LINE_KIND
+    }
+}
+
 /// 把 Unix 时间戳格式化成 UTC 文本（`2026-10-25T09:30:00Z`）。
 ///
 /// 只用于展示，不依赖时区库；时间戳异常大时按 0 处理，避免溢出。
@@ -304,5 +400,61 @@ mod tests {
         assert_eq!(sanitize_code("token=abc"), "unknown");
         assert_eq!(sanitize_code(""), "unknown");
         assert_eq!(sanitize_code(&"a".repeat(65)), "unknown");
+    }
+
+    #[test]
+    fn identity_events_round_trip_with_a_stable_line_kind() {
+        let event = IdentityAuditEvent::new(
+            1_700_000_000,
+            IdentityAuditAction::RepositoryBound,
+            "ok",
+            Some("工作邮箱"),
+            Some("id-1"),
+            Some("repo-1"),
+        );
+        let json = serde_json::to_string(&event).expect("identity event should serialize");
+        assert!(
+            json.contains(&format!("\"line_kind\":\"{IDENTITY_LINE_KIND}\"")),
+            "{json}"
+        );
+        assert!(json.contains("\"action\":\"repository_bound\""), "{json}");
+        assert!(json.contains("\"result_code\":\"ok\""), "{json}");
+
+        let restored: IdentityAuditEvent =
+            serde_json::from_str(&json).expect("identity event should deserialize");
+        assert_eq!(restored, event);
+        assert!(restored.is_identity_line());
+    }
+
+    #[test]
+    fn an_identity_line_is_never_readable_as_a_push_event() {
+        let json = serde_json::to_string(&IdentityAuditEvent::new(
+            1_700_000_000,
+            IdentityAuditAction::IdentityRemoved,
+            "identity_in_use",
+            None,
+            Some("id-1"),
+            None,
+        ))
+        .expect("serialize");
+        assert!(
+            serde_json::from_str::<AuditEvent>(&json).is_err(),
+            "身份行不能被当成推送行：{json}"
+        );
+    }
+
+    #[test]
+    fn identity_event_text_is_redacted_and_codes_are_narrowed() {
+        let event = IdentityAuditEvent::new(
+            1_700_000_000,
+            IdentityAuditAction::IdentityCreated,
+            "failed with details: ghp_abcdefghijklmnopqrstuvwxyz123456",
+            Some("token=sk-abcdefghijklmnopqrstuvwxyz"),
+            None,
+            None,
+        );
+        assert_eq!(event.result_code, "unknown");
+        let label = event.target_label.clone().expect("label kept");
+        assert!(!label.contains("sk-abcdefghijklmnopqrstuvwxyz"), "{label}");
     }
 }

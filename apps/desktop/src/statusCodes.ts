@@ -8,6 +8,7 @@
 /** `HookStatus` 的已知取值（与 Rust `gitguard-config` 保持一致）。 */
 export const HOOK_STATUS_CODES = [
   "Healthy",
+  "Outdated",
   "Missing",
   "Modified",
   "Conflict",
@@ -18,6 +19,7 @@ export type HookStatusCode = (typeof HOOK_STATUS_CODES)[number];
 
 const HOOK_STATUS_MESSAGE_KEYS: Record<HookStatusCode, string> = {
   Healthy: "hookStatus.healthy",
+  Outdated: "hookStatus.outdated",
   Missing: "hookStatus.missing",
   Modified: "hookStatus.modified",
   Conflict: "hookStatus.conflict",
@@ -39,8 +41,191 @@ export function toHookStatusMessageKey(value: unknown): string {
 /** 界面展示用的色调；只影响颜色，不参与任何放行判断。 */
 export type StatusTone = "success" | "warning" | "danger" | "info";
 
+/** `IdentityStatus` 的已知取值（与 Rust `gitguard-config` 一致）。 */
+export const IDENTITY_STATUS_CODES = ["active", "disabled"] as const;
+
+export type IdentityStatusCode = (typeof IDENTITY_STATUS_CODES)[number];
+
+const IDENTITY_STATUS_MESSAGE_KEYS: Record<IdentityStatusCode, string> = {
+  active: "identityStatus.active",
+  disabled: "identityStatus.disabled",
+};
+
+export function isIdentityStatusCode(
+  value: unknown,
+): value is IdentityStatusCode {
+  return IDENTITY_STATUS_CODES.some((code) => code === value);
+}
+
+/**
+ * 身份状态的文案 key。
+ *
+ * 未知值落到「已停用」的文案：状态不明时不能把身份展示成可用，
+ * 但也不会因此把它说成已删除。
+ */
+export function toIdentityStatusMessageKey(value: unknown): string {
+  return isIdentityStatusCode(value)
+    ? IDENTITY_STATUS_MESSAGE_KEYS[value]
+    : IDENTITY_STATUS_MESSAGE_KEYS.disabled;
+}
+
+/** 身份状态的色调；停用用警示色，绝不与「可用」同色。 */
+export function toIdentityStatusTone(value: unknown): StatusTone {
+  return value === "active" ? "success" : "warning";
+}
+
+/** `BindingMode` 的已知取值。 */
+export const BINDING_MODE_CODES = ["inherit", "explicit"] as const;
+
+export type BindingModeCode = (typeof BINDING_MODE_CODES)[number];
+
+const BINDING_MODE_MESSAGE_KEYS: Record<BindingModeCode, string> = {
+  inherit: "bindingMode.inherit",
+  explicit: "bindingMode.explicit",
+};
+
+export function isBindingModeCode(value: unknown): value is BindingModeCode {
+  return BINDING_MODE_CODES.some((code) => code === value);
+}
+
+/** 绑定模式的文案 key；未知值按「继承」显示（默认档位，不带具体绑定）。 */
+export function toBindingModeMessageKey(value: unknown): string {
+  return isBindingModeCode(value)
+    ? BINDING_MODE_MESSAGE_KEYS[value]
+    : BINDING_MODE_MESSAGE_KEYS.inherit;
+}
+
+/** 仓库卡片上的绑定状态（配置层，不读 Git）。 */
+export const REPO_IDENTITY_STATUS_CODES = [
+  "unbound",
+  "inherited",
+  "explicit",
+  "binding_broken",
+] as const;
+
+export type RepoIdentityStatusCode =
+  (typeof REPO_IDENTITY_STATUS_CODES)[number];
+
+const REPO_IDENTITY_STATUS_MESSAGE_KEYS: Record<
+  RepoIdentityStatusCode,
+  string
+> = {
+  unbound: "repoIdentityStatus.unbound",
+  inherited: "repoIdentityStatus.inherited",
+  explicit: "repoIdentityStatus.explicit",
+  binding_broken: "repoIdentityStatus.binding_broken",
+};
+
+export function isRepoIdentityStatusCode(
+  value: unknown,
+): value is RepoIdentityStatusCode {
+  return REPO_IDENTITY_STATUS_CODES.some((code) => code === value);
+}
+
+/** 仓库绑定状态的文案 key；未知值按「绑定失效」展示，绝不猜成正常。 */
+export function toRepoIdentityStatusMessageKey(value: unknown): string {
+  return isRepoIdentityStatusCode(value)
+    ? REPO_IDENTITY_STATUS_MESSAGE_KEYS[value]
+    : REPO_IDENTITY_STATUS_MESSAGE_KEYS.binding_broken;
+}
+
+/** 仓库绑定状态的色调。 */
+export function toRepoIdentityStatusTone(value: unknown): StatusTone {
+  if (value === "binding_broken") {
+    return "danger";
+  }
+  if (value === "explicit" || value === "inherited") {
+    return "success";
+  }
+  // 未绑定与未知都不算错，但也不能看起来像「已配好」。用中性色。
+  return "info";
+}
+
+/** 身份配置诊断的结果（预期 vs Git 实际）。 */
+export const IDENTITY_CONFIG_STATUS_CODES = [
+  "aligned",
+  "git_config_mismatch",
+  "unbound",
+  "binding_broken",
+  "indeterminate",
+] as const;
+
+export type IdentityConfigStatusCode =
+  (typeof IDENTITY_CONFIG_STATUS_CODES)[number];
+
+const IDENTITY_CONFIG_STATUS_MESSAGE_KEYS: Record<
+  IdentityConfigStatusCode,
+  string
+> = {
+  aligned: "identityConfigStatus.aligned",
+  git_config_mismatch: "identityConfigStatus.git_config_mismatch",
+  unbound: "identityConfigStatus.unbound",
+  binding_broken: "identityConfigStatus.binding_broken",
+  indeterminate: "identityConfigStatus.indeterminate",
+};
+
+export function isIdentityConfigStatusCode(
+  value: unknown,
+): value is IdentityConfigStatusCode {
+  return IDENTITY_CONFIG_STATUS_CODES.some((code) => code === value);
+}
+
+/**
+ * 诊断结果的文案 key。
+ *
+ * 未知值落到 `indeterminate`：读不懂结果时只能说「无法判断」，
+ * 绝不能默认成 `aligned`（那是把诊断失败粉饰成配置正常）。
+ */
+export function toIdentityConfigStatusMessageKey(value: unknown): string {
+  return isIdentityConfigStatusCode(value)
+    ? IDENTITY_CONFIG_STATUS_MESSAGE_KEYS[value]
+    : IDENTITY_CONFIG_STATUS_MESSAGE_KEYS.indeterminate;
+}
+
+/** 诊断结果的色调；只有明确的 `aligned` 用绿色。 */
+export function toIdentityConfigStatusTone(value: unknown): StatusTone {
+  if (value === "aligned") {
+    return "success";
+  }
+  if (value === "binding_broken") {
+    return "danger";
+  }
+  if (value === "unbound") {
+    return "info";
+  }
+  return "warning";
+}
+
+/** Git 配置来源层（`ConfigScope`）。 */
+export const GIT_CONFIG_SCOPE_CODES = [
+  "local",
+  "worktree",
+  "global",
+  "system",
+  "command_line",
+  "standard_input",
+  "unknown",
+] as const;
+
+export type GitConfigScopeCode = (typeof GIT_CONFIG_SCOPE_CODES)[number];
+
+export function isGitConfigScopeCode(
+  value: unknown,
+): value is GitConfigScopeCode {
+  return GIT_CONFIG_SCOPE_CODES.some((code) => code === value);
+}
+
+/** 来源层的文案 key；未知来源统一说「未知来源」，不猜是哪一层。 */
+export function toGitConfigScopeMessageKey(value: unknown): string {
+  return isGitConfigScopeCode(value)
+    ? `gitConfigScope.${String(value)}`
+    : "gitConfigScope.unknown";
+}
+
 const HOOK_STATUS_TONES: Record<HookStatusCode, StatusTone> = {
   Healthy: "success",
+  // 版本落后需要重新安装升级，用警示色，绝不与「正常」同色。
+  Outdated: "warning",
   Missing: "info",
   Modified: "danger",
   Conflict: "danger",
@@ -71,6 +256,11 @@ export const COMMAND_ERROR_CODES = [
   "internal_error",
   "audit_unreadable",
   "diagnostics_write_failed",
+  "identity_invalid",
+  "identity_not_found",
+  "identity_in_use",
+  "branch_rule_invalid",
+  "remote_sync_failed",
 ] as const;
 
 export type CommandErrorCode = (typeof COMMAND_ERROR_CODES)[number];
@@ -202,4 +392,44 @@ export function toAuditReasonMessageKey(value: unknown): string {
   return AUDIT_REASON_CODES.some((code) => code === value)
     ? `audit.reasons.${String(value)}`
     : "audit.reasons.unknown";
+}
+
+/**
+ * 身份与仓库绑定变更事件的动作码（与 `gitguard_audit::IdentityAuditAction` 一致）。
+ *
+ * 这类事件只描述配置怎么变了，不参与任何放行判断。
+ */
+export const IDENTITY_AUDIT_ACTION_CODES = [
+  "identity_created",
+  "identity_updated",
+  "identity_removed",
+  "identity_enabled",
+  "identity_disabled",
+  "identity_default_changed",
+  "repository_bound",
+  "repository_unbound",
+] as const;
+
+export type IdentityAuditActionCode =
+  (typeof IDENTITY_AUDIT_ACTION_CODES)[number];
+
+export function isIdentityAuditActionCode(
+  value: unknown,
+): value is IdentityAuditActionCode {
+  return IDENTITY_AUDIT_ACTION_CODES.some((code) => code === value);
+}
+
+/** 动作码的文案 key；未知动作不猜含义，也不能被当成“无变更”。 */
+export function toIdentityAuditActionMessageKey(value: unknown): string {
+  return isIdentityAuditActionCode(value)
+    ? `audit.identityActions.${String(value)}`
+    : "audit.identityActions.unknown";
+}
+
+/** 身份变更事件的色调：删除/停用用警示色，其余中性。 */
+export function toIdentityAuditActionTone(value: unknown): StatusTone {
+  if (value === "identity_removed" || value === "identity_disabled") {
+    return "warning";
+  }
+  return "info";
 }

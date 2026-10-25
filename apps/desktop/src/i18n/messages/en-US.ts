@@ -44,10 +44,41 @@ const enUS = {
   hookStatus: {
     label: "Hook status",
     healthy: "Healthy",
+    outdated: "Outdated (reinstall to upgrade)",
     missing: "Not installed",
     modified: "Modified",
     conflict: "Conflicts with another hook",
     unknown: "Unknown (treated as fail-closed)",
+  },
+  identityStatus: {
+    active: "Enabled",
+    disabled: "Disabled",
+  },
+  bindingMode: {
+    inherit: "Inherit the global default",
+    explicit: "Explicit binding",
+  },
+  repoIdentityStatus: {
+    unbound: "No identity bound",
+    inherited: "Inherits the default identity",
+    explicit: "Bound explicitly",
+    binding_broken: "Binding broken (identity removed or disabled)",
+  },
+  identityConfigStatus: {
+    aligned: "Matches the effective git config",
+    git_config_mismatch: "Differs from the effective git config",
+    unbound: "No effective identity",
+    binding_broken: "Binding broken (identity removed or disabled)",
+    indeterminate: "Undeterminable (git config unreadable)",
+  },
+  gitConfigScope: {
+    local: "Repository-local config",
+    worktree: "worktree config",
+    global: "User global config",
+    system: "System config",
+    command_line: "Command line",
+    standard_input: "Standard input",
+    unknown: "Unknown source",
   },
   dashboard: {
     title: "Overview",
@@ -57,6 +88,9 @@ const enUS = {
     statusAttention: "Issues need attention",
     statusIdle: "No push protection is enabled yet",
     statusReadOnly: "Read-only",
+    statusEmergency: "Pushes are emergency-disabled",
+    emergencyHint:
+      "“Temporarily disable all pushes” is on, so every push is rejected; turn it off on the Policies page.",
     stats: {
       repositories: "Registered repositories",
       protectedRepositories: "Protection enabled",
@@ -89,23 +123,59 @@ const enUS = {
   identities: {
     title: "Identities",
     subtitle:
-      "Manage Git identities used for pushes and the boundary with remote authentication.",
-    unavailableTitle: "Identity management is not available yet",
-    unavailableBody:
-      "GitGuard does not create, store or switch Git identities, and it never reads system credentials. Identity management is on the roadmap and is not implemented.",
+      "Register committer identities used to match pushed commits, and the boundary with remote authentication.",
+    listTitle: "Registered identities",
+    empty: "No identities registered yet.",
+    addTitle: "Add an identity",
+    editTitle: "Edit an identity",
+    labelLabel: "Display name (optional)",
+    labelPlaceholder: "e.g. Work email",
+    nameLabel: "Git user name (user.name)",
+    namePlaceholder: "e.g. Jane Doe",
+    emailLabel: "Commit email (user.email)",
+    emailPlaceholder: "name at example.com",
+    createButton: "Add identity",
+    saveButton: "Save changes",
+    saving: "Saving…",
+    cancelButton: "Cancel editing",
+    deleteButton: "Delete",
+    editButton: "Edit",
+    deniedTag: "Push denied",
+    allowedTag: "Push allowed",
+    denyLabel: "Deny pushes for this identity",
+    statusLabel: "Status",
+    defaultTag: "Global default",
+    setDefaultButton: "Set as default",
+    unsetDefaultButton: "Clear default",
+    enableButton: "Enable",
+    disableButton: "Disable",
+    referencedCount: "Explicitly bound by {count} repositories",
+    unreferenced: "Not explicitly bound by any repository",
+    defaultHint:
+      "The default identity only affects repositories in inherit mode; changing it never rewrites any repository's binding or git config.",
+    disableHint:
+      "A disabled identity can no longer be bound by new repositories, and repositories already bound to it show as broken; reassign the default before disabling it.",
+    editImpactHint:
+      "This change affects {count} repositories explicitly bound to this identity (only the registry changes; no git config is written).",
+    currentDefault: "Current global default identity: {identity}.",
+    noDefault:
+      "No global default identity yet, so repositories in inherit mode have no effective identity.",
+    replaceTitle: "This identity is still referenced",
+    replaceHint:
+      "Repositories are bound to it, or it is the global default. Pick an identity to take over those bindings and retry, or unbind the repositories first.",
+    replaceLabel: "Identity taking over the bindings",
+    replacePlaceholder: "Pick an enabled identity",
+    replaceNoCandidate:
+      "No enabled identity can take over; add one or enable an existing one before deleting this.",
+    replaceConfirm: "Rebind and delete",
+    replaceCancel: "Do not delete",
+    emailHint:
+      "The email matches the committer of pending commits; case and surrounding whitespace are normalized.",
     boundaryTitle: "Security boundary",
     boundaryBody:
-      "GitGuard does not treat user.name / user.email as a remote authentication identity, and it never stores tokens, private keys or URLs containing passwords.",
-    plannedTitle: "Planned capabilities",
-    plannedCreate: "Create and edit Git identities",
-    plannedCreateBody:
-      "Maintain an identity name and commit email for different repositories.",
-    plannedBind: "Bind an identity to a repository",
-    plannedBindBody:
-      "Choose which identity each registered repository pushes with.",
-    plannedPriority: "Identity precedence",
-    plannedPriorityBody:
-      "Fall back in an explicit order when a repository has no binding.",
+      "These identities are only commit metadata (committer name and email) used for policy matching. GitGuard does not treat user.name / user.email as a remote authentication identity, and it never stores tokens, private keys or URLs containing passwords.",
+    deleteHint:
+      "Deleting an identity also unbinds every repository that references it and removes it from the global deny list; while it is referenced you must rebind first.",
   },
   repositories: {
     title: "Repositories",
@@ -127,18 +197,85 @@ const enUS = {
   policies: {
     title: "Policies",
     subtitle:
-      "Only the confirmation scope is configured here. Allow decisions are always made in Rust; UI state is not a security control.",
+      "Only rules and switches are registered here. Allow decisions are always made in the Rust policy layer by a fixed precedence; UI state is not a security control.",
     globalTitle: "Global default",
     globalHint:
       "Affects only repositories not registered under Repositories; each registered repository follows its own switch.",
     unregisteredProtection:
       "Also confirm pushes from unregistered repositories",
-    orderTitle: "Evaluation order",
-    orderStep1:
-      "Registered repository: only its own push protection switch counts.",
-    orderStep2: "Unregistered repository: the global default above applies.",
+    emergencyTitle: "Emergency switch",
+    emergencyLabel: "Temporarily disable all pushes",
+    emergencyHint:
+      "When on, every push is rejected regardless of repository, identity or branch rules; it affects pushes only, not local commits.",
+    orderTitle: "Precedence (highest first)",
+    orderStep1: "Emergency disabled: once on, every push is rejected.",
+    orderStep2:
+      "Explicit deny: a denied identity or a matching deny branch rule rejects directly.",
     orderStep3:
+      "High risk: history rewrite or a remote that differs from the snapshot forces confirmation.",
+    orderStep4:
+      "Repository / identity / branch rules: handled by the first matching explicit rule.",
+    orderStep5:
+      "Nothing matched: a registered repository uses its own switch, an unregistered one uses the global default.",
+    orderStep6:
       "Unreadable or undecidable configuration: the push is rejected (fail-closed).",
+    denyTitle: "Denied identities",
+    denyLabel: "Deny pushes for this identity",
+    denyHint:
+      "Turn a switch on here to deny pushes for that identity; you can also toggle it under Identities.",
+    denyEmpty: "No identities registered yet.",
+    goToIdentities: "Go to identities",
+    repoRulesTitle: "Per-repository rules",
+    repoRulesHint:
+      "Bind an identity, edit branch rules and refresh the remote snapshot for each registered repository.",
+    repoRulesEmpty:
+      "No repositories registered yet, so there is nothing to configure.",
+    boundIdentity: "Bound identity",
+    noBoundIdentity: "Unbound",
+    bindingModeLabel: "Binding mode",
+    bindSelectPlaceholder: "Pick an enabled identity",
+    identityStatusUnknown:
+      "Binding status unknown (never assume it is configured)",
+    inspectTitle: "Effective configuration check",
+    inspectButton: "Check effective config",
+    inspecting: "Checking…",
+    expectedLabel: "Expected (configuration)",
+    actualLabel: "Effective (git config)",
+    layersTitle: "Configuration layers",
+    noLayers: "No user.name / user.email was read from any layer.",
+    envOverrideHint:
+      "Git identity environment variables were detected; the actual commit identity may be overridden by them, not just by the layers below.",
+    mismatchHint:
+      "The effective git config differs from the bound identity; this round only diagnoses, it never writes git config for you.",
+    readFailureHint:
+      "The repository's git config could not be read, so the result is undeterminable; that does not mean the configuration is fine.",
+    inspectBoundaryHint:
+      "The check is read-only: it writes no git config, performs no network probe (no ssh -T / git ls-remote), and never takes part in an allow decision.",
+    noExpectedIdentity:
+      "There is no effective identity (unbound, or inherit mode without a global default).",
+    pushUrlLabel: "Push URL",
+    fetchUrlLabel: "Fetch URL",
+    fetchUrlSameAsPush:
+      "fetch and push URLs are the same (or an older record did not split them)",
+    branchRulesTitle: "Branch rules",
+    branchPatternLabel: "Branch pattern (e.g. release/**)",
+    branchPatternPlaceholder: "feature/*, main, release/**…",
+    branchDecisionLabel: "Decision when matched",
+    decisionAllow: "Allow",
+    decisionDeny: "Deny",
+    decisionConfirm: "Confirm",
+    addRule: "Add rule",
+    removeRule: "Remove",
+    saveRules: "Save branch rules",
+    rulesSaved: "Branch rules saved",
+    noRules: "No branch rules yet.",
+    remoteSnapshotTitle: "Remote snapshot",
+    syncRemotes: "Refresh remotes",
+    syncingRemotes: "Refreshing…",
+    noRemotes:
+      "No remote snapshot yet; use Refresh remotes to read from the repository.",
+    remoteUrlChanged:
+      "When a remote URL differs from the snapshot, pushes are forced to confirm.",
     overridesTitle: "Per-repository switches",
     overridesEmpty: "No repositories yet, so there is nothing to summarize.",
     overridesHint:
@@ -147,13 +284,6 @@ const enUS = {
     channelBody:
       "Pushes in a terminal are confirmed by the CLI in that terminal; without a controlling terminal (graphical clients) the desktop app asks instead. The channel is chosen from the environment and cannot be configured.",
     timeoutHint: "The confirmation timeout is changed under Settings.",
-    plannedTitle: "Planned policy capabilities",
-    plannedPriority: "Policy precedence",
-    plannedPriorityBody:
-      "Evaluate global, repository and identity rules in a fixed order.",
-    plannedBinding: "Identity and remote binding",
-    plannedBindingBody:
-      "Decide by remote URL rather than only by local repository.",
     openSettings: "Open settings",
     goToRepositories: "Go to repositories",
   },
@@ -211,7 +341,12 @@ const enUS = {
     },
     eventsTitle: "Push confirmation events",
     eventsHint:
-      "The CLI writes these events during a push; the desktop app only reads them.",
+      "The CLI writes push events during confirmation; the desktop app only reads them.",
+    identityEventsTitle: "Identity and binding changes",
+    identityEventsHint:
+      "The desktop app writes these events when the configuration changes; they share one file with push events and only record what changed, never an allow decision.",
+    identityEventsEmpty: "No identity or binding changes yet.",
+    identityResultOk: "Succeeded",
     emptyTitle: "No audit events yet",
     emptyBody:
       "Run a git push that requires confirmation on this machine and the request and result appear here.",
@@ -225,6 +360,8 @@ const enUS = {
       repositoryId: "Repository ID",
       request: "Request ID",
       refs: "Refs",
+      identityTarget: "Target",
+      resultCode: "Result code",
     },
     results: {
       pending: "Pending",
@@ -244,6 +381,17 @@ const enUS = {
       timeout: "Timed out",
       failure: "Failed",
       unknown: "Unknown event",
+    },
+    identityActions: {
+      identity_created: "Identity created",
+      identity_updated: "Identity updated",
+      identity_removed: "Identity removed",
+      identity_enabled: "Identity enabled",
+      identity_disabled: "Identity disabled",
+      identity_default_changed: "Default identity changed",
+      repository_bound: "Repository bound",
+      repository_unbound: "Repository unbound",
+      unknown: "Unknown change",
     },
     reasons: {
       confirmation_required: "Confirmation required",
@@ -355,6 +503,16 @@ const enUS = {
     audit_unreadable: "The audit file cannot be read.",
     diagnostics_write_failed:
       "The diagnostics summary could not be written to the configuration directory.",
+    identity_invalid:
+      "The identity name or email is invalid, so it was not saved.",
+    identity_not_found:
+      "That identity could not be found; it may have been deleted.",
+    identity_in_use:
+      "That identity is still bound by repositories or is the global default, so it was not removed.",
+    branch_rule_invalid:
+      "The branch rule is invalid (empty pattern, forbidden characters, or an unknown decision).",
+    remote_sync_failed:
+      "The repository remotes could not be read, so the snapshot was not refreshed.",
     hints: {
       unknown:
         "Copy the diagnostics summary and retry; if it persists, check the IPC and hook status.",
@@ -384,6 +542,16 @@ const enUS = {
         "Check the audit file path and permissions; a deleted file is recreated by the next push.",
       diagnostics_write_failed:
         "Make sure the configuration directory is writable, or copy the summary instead.",
+      identity_invalid:
+        "Check that the name is non-empty and free of control characters, and the email has a complete user and domain part.",
+      identity_not_found:
+        "Refresh the identities list; the identity may have been deleted in another view.",
+      identity_in_use:
+        "Pick an identity that takes over the bindings in the delete dialog, or switch those repositories to inherit mode / unbind them under Policies first.",
+      branch_rule_invalid:
+        "The pattern must be non-empty, within the length limit, and free of whitespace, control characters, braces and backslashes; the decision must be allow, deny, or confirm.",
+      remote_sync_failed:
+        "Confirm the path is still a valid repository with a configured remote, then add it again from Repositories.",
     },
   },
 } satisfies MessageSchema;

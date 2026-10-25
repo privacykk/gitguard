@@ -7,13 +7,25 @@ import {
   confirmPush,
   getPendingPush,
   getSettings,
+  inspectIdentityConfig,
   isDesktopAvailable,
   listenOpenSettings,
   listenPushRequests,
+  removeIdentity,
+  saveIdentity,
   setAppMenu,
+  setBranchRules,
   setConfirmationTimeout,
+  setDefaultIdentity,
+  setEmergencyPushDisabled,
+  setIdentityDenied,
+  setIdentityStatus,
+  setRepoBinding,
   setUnregisteredProtection,
+  syncRemotes,
   toggleProtection,
+  type BranchRule,
+  type IdentityConfig,
   type PushConfirmation,
   type Settings,
 } from "./api";
@@ -24,6 +36,8 @@ import {
   commandErrorCode,
   toCommandErrorHintKey,
   toCommandErrorMessageKey,
+  type BindingModeCode,
+  type IdentityStatusCode,
 } from "./statusCodes";
 import ApprovalView from "./views/ApprovalView.vue";
 import AuditView from "./views/AuditView.vue";
@@ -63,6 +77,16 @@ const timeoutSaved = ref(false);
 const errorCode = ref<string | null>(null);
 const errorKey = ref<string | null>(null);
 const errorHintKey = ref<string | null>(null);
+
+/**
+ * 身份配置诊断结果（仓库 id → 结果）。
+ *
+ * 只存在内存里，切换仓库重新检测才刷新；这些结果只用于展示，
+ * 不参与任何放行判断，也不写入配置。
+ */
+const identityConfigs = ref<Record<string, IdentityConfig>>({});
+/** 正在检测的仓库 id；为空表示没有进行中的只读诊断。 */
+const inspectingRepositoryId = ref<string | null>(null);
 
 /** 顶部提示区是否需要占位：有任一提示时才渲染容器，避免空 div 留白。 */
 const hasNotice = computed(
@@ -166,6 +190,8 @@ function handleKeydown(event: KeyboardEvent): void {
 /** 取回设置页数据；失败时由调用方决定是否展示错误。 */
 async function loadSettings(): Promise<void> {
   appSettings.value = await getSettings();
+  // 配置变更后旧诊断结果已经不代表当前配置，一律丢掉让用户重新检测。
+  identityConfigs.value = {};
 }
 
 /**
@@ -360,6 +386,183 @@ async function handleSaveTimeout(seconds: number): Promise<void> {
     busy.value = false;
   }
 }
+
+/** 开关紧急禁用：开启后策略层拒绝所有 push。 */
+async function handleSetEmergency(enabled: boolean): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await setEmergencyPushDisabled(enabled);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 新增/更新身份：`identityId` 为 null 时新建。 */
+async function handleSaveIdentity(
+  identityId: string | null,
+  label: string,
+  name: string,
+  email: string,
+): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await saveIdentity(identityId, label, name, email);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/**
+ * 删除身份；被引用或它是默认身份时必须带上接替者。
+ *
+ * 后端拒绝时回 `identity_in_use`，这里只把错误码展示给用户，
+ * 不自行去掉引用（那样等于隔空改绑定）。
+ */
+async function handleRemoveIdentity(
+  identityId: string,
+  replacementId: string | null,
+): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await removeIdentity(identityId, replacementId);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 启用 / 停用身份；停用默认身份会被后端拒，需先换一个默认。 */
+async function handleSetIdentityStatus(
+  identityId: string,
+  status: IdentityStatusCode,
+): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await setIdentityStatus(identityId, status);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 设置（`identityId` 为 null 时取消）全局默认身份；不回写任何仓库绑定。 */
+async function handleSetDefaultIdentity(
+  identityId: string | null,
+): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await setDefaultIdentity(identityId);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleSetIdentityDenied(
+  identityId: string,
+  denied: boolean,
+): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await setIdentityDenied(identityId, denied);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 一次落下绑定模式与目标身份；只改配置，不写仓库的 Git 配置。 */
+async function handleSetRepoBinding(
+  repositoryId: string,
+  mode: BindingModeCode,
+  identityId: string | null,
+): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await setRepoBinding(repositoryId, mode, identityId);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/**
+ * 只读诊断一个仓库的身份配置。
+ *
+ * 后端不写 Git 配置、不做网络探测；失败只弹错误提示，不影响任何开关。
+ */
+async function handleInspectIdentityConfig(
+  repositoryId: string,
+): Promise<void> {
+  if (inspectingRepositoryId.value !== null) {
+    return;
+  }
+  inspectingRepositoryId.value = repositoryId;
+  clearError();
+  try {
+    const config = await inspectIdentityConfig(repositoryId);
+    identityConfigs.value = {
+      ...identityConfigs.value,
+      [repositoryId]: config,
+    };
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    inspectingRepositoryId.value = null;
+  }
+}
+
+async function handleSetBranchRules(
+  repositoryId: string,
+  rules: BranchRule[],
+): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await setBranchRules(repositoryId, rules);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleSyncRemotes(repositoryId: string): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await syncRemotes(repositoryId);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -427,7 +630,16 @@ async function handleSaveTimeout(seconds: number): Promise<void> {
             :desktop-available="desktopAvailable"
             @navigate="navigate"
           />
-          <IdentitiesView v-else-if="view === 'identities'" />
+          <IdentitiesView
+            v-else-if="view === 'identities'"
+            :settings="appSettings"
+            :busy="busy"
+            @save-identity="handleSaveIdentity"
+            @remove-identity="handleRemoveIdentity"
+            @set-denied="handleSetIdentityDenied"
+            @set-status="handleSetIdentityStatus"
+            @set-default="handleSetDefaultIdentity"
+          />
           <RepositoriesView
             v-else-if="view === 'repositories'"
             :settings="appSettings"
@@ -440,7 +652,15 @@ async function handleSaveTimeout(seconds: number): Promise<void> {
             v-else-if="view === 'policies'"
             :settings="appSettings"
             :busy="busy"
+            :identity-configs="identityConfigs"
+            :inspecting-repository-id="inspectingRepositoryId"
             @set-unregistered-protection="handleSetUnregisteredProtection"
+            @set-emergency="handleSetEmergency"
+            @set-identity-denied="handleSetIdentityDenied"
+            @set-binding="handleSetRepoBinding"
+            @set-branch-rules="handleSetBranchRules"
+            @sync-remotes="handleSyncRemotes"
+            @inspect-identity-config="handleInspectIdentityConfig"
             @navigate="navigate"
           />
           <ApprovalView

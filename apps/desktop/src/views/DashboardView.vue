@@ -48,6 +48,9 @@ const unregisteredProtected = computed(
     props.settings?.global.requireConfirmationForUnregisteredRepositories ??
     false,
 );
+const emergencyDisabled = computed(
+  () => props.settings?.global.emergencyPushDisabled ?? false,
+);
 // 未知 Hook 状态也算「需要处理」：不能把无法判断的情况显示成正常。
 const hookIssues = computed(() =>
   repositories.value.filter((repository) => repository.hookStatus !== "Healthy"),
@@ -106,30 +109,36 @@ const protectionActive = computed(
     repositories.value.some((repository) => repository.pushConfirmationEnabled),
 );
 
-const statusTone = computed<"readonly" | "attention" | "running" | "idle">(
-  () => {
-    if (!props.desktopAvailable) {
-      return "readonly";
-    }
-    if (hasAttention.value) {
-      return "attention";
-    }
-    return protectionActive.value ? "running" : "idle";
-  },
-);
+const statusTone = computed<
+  "readonly" | "blocked" | "attention" | "running" | "idle"
+>(() => {
+  if (!props.desktopAvailable) {
+    return "readonly";
+  }
+  // 紧急禁用优先于一切：开启时所有 push 都被拒绝，绝不能显示成「运行中」。
+  if (emergencyDisabled.value) {
+    return "blocked";
+  }
+  if (hasAttention.value) {
+    return "attention";
+  }
+  return protectionActive.value ? "running" : "idle";
+});
 
 const STATUS_TEXT_KEYS = {
   readonly: "dashboard.statusReadOnly",
+  blocked: "dashboard.statusEmergency",
   attention: "dashboard.statusAttention",
   running: "dashboard.statusRunning",
   idle: "dashboard.statusIdle",
 } as const;
 
 const STATUS_TAG_TONES: Record<
-  "readonly" | "attention" | "running" | "idle",
+  "readonly" | "blocked" | "attention" | "running" | "idle",
   StatusTone
 > = {
   readonly: "info",
+  blocked: "danger",
   attention: "warning",
   running: "success",
   idle: "info",
@@ -213,6 +222,24 @@ function go(view: AppView): void {
       :description="t('dashboard.readOnlyHint')"
       class="mt-3"
     />
+
+    <NoticeBanner
+      v-else-if="emergencyDisabled"
+      type="error"
+      :title="t('dashboard.statusEmergency')"
+      :description="t('dashboard.emergencyHint')"
+      class="mt-3"
+      data-emergency-banner
+    >
+      <template #action>
+        <el-button
+          size="small"
+          @click="go('policies')"
+        >
+          {{ t("dashboard.reviewPolicies") }}
+        </el-button>
+      </template>
+    </NoticeBanner>
 
     <CardGrid class="mt-3">
       <SurfaceCard :title="t('dashboard.healthTitle')">

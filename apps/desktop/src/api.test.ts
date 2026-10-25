@@ -7,8 +7,10 @@ import {
   getAuditLog,
   getPendingPush,
   getSettings,
+  inspectIdentityConfig,
   listenOpenSettings,
   parseAuditLog,
+  parseIdentityConfig,
   parsePushConfirmation,
   pickRepositoryDirectory,
   setAppMenu,
@@ -114,8 +116,12 @@ describe("command wrappers", () => {
       global: {
         requireConfirmationForUnregisteredRepositories: false,
         confirmationTimeoutSeconds: 180,
+        emergencyPushDisabled: false,
+        deniedIdentityIds: [],
+        defaultIdentityId: null,
       },
       repositories: [],
+      identities: [],
       configError: null,
       ipcError: null,
       configPath: "/tmp/gitguard/config.json",
@@ -123,6 +129,66 @@ describe("command wrappers", () => {
 
     await expect(getSettings()).resolves.toMatchObject({
       configPath: "/tmp/gitguard/config.json",
+    });
+  });
+
+  it("rejects settings whose identity binding shape is unknown", async () => {
+    // 绑定模式 / 仓库绑定状态 / push URL 都是新契约：缺字段时不能猜出一个默认值。
+    const payload = (extra: Record<string, unknown>) => ({
+      global: {
+        requireConfirmationForUnregisteredRepositories: false,
+        confirmationTimeoutSeconds: 180,
+        emergencyPushDisabled: false,
+        deniedIdentityIds: [],
+        defaultIdentityId: null,
+      },
+      repositories: [
+        {
+          repositoryId: "repo-1",
+          canonicalPath: "/tmp/example",
+          pushConfirmationEnabled: true,
+          hookStatus: "Healthy",
+          boundIdentityId: null,
+          bindingMode: "inherit",
+          identityStatus: "unbound",
+          branchRules: [],
+          remotes: [
+            {
+              name: "origin",
+              url: "https://example.com/a.git",
+              fetchUrl: null,
+            },
+          ],
+          ...extra,
+        },
+      ],
+      identities: [],
+      configError: null,
+      ipcError: null,
+      configPath: "/tmp/gitguard/config.json",
+    });
+
+    mocks.invoke.mockResolvedValue(payload({}));
+    await expect(getSettings()).resolves.toMatchObject({
+      repositories: [{ bindingMode: "inherit", identityStatus: "unbound" }],
+    });
+
+    // 未知绑定模式与未知绑定状态都不能回落成「已绑定 / 正常」。
+    mocks.invoke.mockResolvedValue(payload({ bindingMode: "forced" }));
+    await expect(getSettings()).rejects.toMatchObject({
+      code: "internal_error",
+    });
+
+    mocks.invoke.mockResolvedValue(payload({ identityStatus: "aligned" }));
+    await expect(getSettings()).rejects.toMatchObject({
+      code: "internal_error",
+    });
+
+    mocks.invoke.mockResolvedValue(
+      payload({ remotes: [{ name: "origin", url: "" }] }),
+    );
+    await expect(getSettings()).rejects.toMatchObject({
+      code: "internal_error",
     });
   });
 
@@ -229,6 +295,17 @@ function validAuditLog() {
         refCount: 1,
       },
     ],
+    identityEvents: [
+      {
+        timestampEpochSecs: 1_790_000_100,
+        timestamp: "2026-09-21T14:15:00Z",
+        action: "identity_created",
+        resultCode: "ok",
+        targetLabel: "Work",
+        targetId: "id-1",
+        repositoryId: null,
+      },
+    ],
     skippedLines: 0,
     truncated: false,
     loadError: null,
@@ -275,6 +352,90 @@ describe("parseAuditLog", () => {
 
     expect(parseAuditLog(null)).toBeNull();
     expect(parseAuditLog({ path: "/tmp/audit.jsonl" })).toBeNull();
+  });
+
+  it("parses identity change events and rejects unknown action codes", () => {
+    const parsed = parseAuditLog(validAuditLog());
+
+    expect(parsed?.identityEvents).toHaveLength(1);
+    expect(parsed?.identityEvents[0]?.action).toBe("identity_created");
+    expect(parsed?.identityEvents[0]?.repositoryId).toBeNull();
+
+    const unknownAction = validAuditLog();
+    unknownAction.identityEvents[0].action = "identity_pushed";
+    expect(parseAuditLog(unknownAction)).toBeNull();
+
+    // 身份事件数组本身缺失也是形状不对：不能只展示推送事件就当成完整日志。
+    const withoutIdentityEvents = validAuditLog();
+    delete (withoutIdentityEvents as Record<string, unknown>).identityEvents;
+    expect(parseAuditLog(withoutIdentityEvents)).toBeNull();
+  });
+});
+
+describe("parseIdentityConfig", () => {
+  /** 一份形状合法的诊断结果。 */
+  function validConfig() {
+    return {
+      status: "git_config_mismatch",
+      expected: { name: "Ada Lovelace", email: "ada@example.com" },
+      actual: { name: "Ada", email: "ada@example.com" },
+      layers: [{ key: "user.email", value: "ada@example.com", scope: "local" }],
+      envOverride: false,
+      mismatch: true,
+    };
+  }
+
+  it("accepts a complete diagnosis and keeps the source layers", () => {
+    const parsed = parseIdentityConfig(validConfig());
+
+    expect(parsed?.status).toBe("git_config_mismatch");
+    expect(parsed?.layers[0]?.scope).toBe("local");
+    expect(parsed?.mismatch).toBe(true);
+  });
+
+  it("treats a failed git read as indeterminate rather than healthy", () => {
+    const unreadable = validConfig();
+    unreadable.status = "indeterminate";
+    unreadable.mismatch = false;
+    (unreadable as Record<string, unknown>).actual = null;
+
+    const parsed = parseIdentityConfig(unreadable);
+
+    expect(parsed?.status).toBe("indeterminate");
+    expect(parsed?.actual).toBeNull();
+  });
+
+  it("rejects unknown status codes and non-string identity fields", () => {
+    const healthy = validConfig();
+    healthy.status = "aligned_but_ignored";
+    expect(parseIdentityConfig(healthy)).toBeNull();
+
+    const numericName = validConfig();
+    (numericName.expected as Record<string, unknown>).name = 42;
+    expect(parseIdentityConfig(numericName)).toBeNull();
+
+    const missingFlag = validConfig();
+    delete (missingFlag as Record<string, unknown>).envOverride;
+    expect(parseIdentityConfig(missingFlag)).toBeNull();
+
+    expect(parseIdentityConfig(null)).toBeNull();
+  });
+
+  it("rejects the command result when its shape is not a diagnosis", async () => {
+    mocks.invoke.mockReset();
+    mocks.invoke.mockResolvedValue({ status: "aligned" });
+
+    await expect(inspectIdentityConfig("repo-1")).rejects.toMatchObject({
+      code: "internal_error",
+    });
+
+    mocks.invoke.mockResolvedValue(validConfig());
+    await expect(inspectIdentityConfig("repo-1")).resolves.toMatchObject({
+      status: "git_config_mismatch",
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("inspect_identity_config", {
+      repositoryId: "repo-1",
+    });
   });
 });
 

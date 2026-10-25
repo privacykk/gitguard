@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 操作日志：展示 CLI 写入本机的推送确认事件，并导出脱敏诊断摘要。
+ * 操作日志：展示 CLI 写入本机的推送确认事件与桌面端写入的身份变更事件，并导出脱敏诊断摘要。
  *
  * 这一页只读：事件由 CLI 在推送时写入，桌面端不补记、不改写，
  * 避免同一次推送出现两条互相矛盾的记录。审计文件是本机普通文件，
@@ -33,6 +33,8 @@ import {
   toAuditResultTone,
   toCommandErrorHintKey,
   toCommandErrorMessageKey,
+  toIdentityAuditActionMessageKey,
+  toIdentityAuditActionTone,
 } from "../statusCodes";
 
 const props = defineProps<{
@@ -65,6 +67,8 @@ const actionError = ref<ActionError | null>(null);
 const notice = ref<ActionNotice | null>(null);
 
 const events = computed(() => log.value?.events ?? []);
+/** 身份 / 绑定变更事件；与推送事件同文件不同形状，读取时已按行分派。 */
+const identityEvents = computed(() => log.value?.identityEvents ?? []);
 
 /** 读取审计页数据；不可用或失败时清空旧数据，不用上一次的内容顶替。 */
 async function load(): Promise<void> {
@@ -350,6 +354,88 @@ onMounted(load);
               </dt>
               <dd class="m-0 min-w-0 truncate tabular-nums text-ink">
                 {{ event.refCount }}
+              </dd>
+            </div>
+          </dl>
+        </li>
+      </ul>
+    </SurfaceCard>
+
+    <SurfaceCard
+      :title="t('audit.identityEventsTitle')"
+      :description="t('audit.identityEventsHint')"
+      class="mt-3"
+    >
+      <el-skeleton
+        v-if="loading"
+        :rows="2"
+        animated
+      />
+      <p
+        v-else-if="identityEvents.length === 0"
+        class="m-0 text-meta text-ink-muted"
+      >
+        {{ t("audit.identityEventsEmpty") }}
+      </p>
+      <ul
+        v-else
+        class="m-0 flex list-none flex-col gap-2 p-0"
+      >
+        <li
+          v-for="(event, index) in identityEvents"
+          :key="`identity-${event.timestampEpochSecs}-${index}`"
+          data-audit-identity-event
+          class="rounded-lg border border-line bg-canvas/40 p-3"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <StatusTag
+                :label="t(toIdentityAuditActionMessageKey(event.action))"
+                :tone="toIdentityAuditActionTone(event.action)"
+              />
+              <StatusTag
+                :label="event.resultCode === 'ok'
+                  ? t('audit.identityResultOk')
+                  : t(toCommandErrorMessageKey(event.resultCode))
+                "
+                :tone="event.resultCode === 'ok' ? 'success' : 'warning'"
+                :dot="false"
+              />
+            </div>
+            <span class="text-caption tabular-nums text-ink-subtle">
+              {{ event.timestamp }}
+            </span>
+          </div>
+
+          <dl class="mt-2 grid gap-x-4 gap-y-1 text-caption sm:grid-cols-2">
+            <div class="flex min-w-0 gap-1.5">
+              <dt class="shrink-0 text-ink-subtle">
+                {{ t("audit.fields.identityTarget") }}
+              </dt>
+              <dd class="m-0 min-w-0 truncate text-ink">
+                {{ event.targetLabel ?? t("common.none") }}
+              </dd>
+            </div>
+            <div
+              v-if="event.repositoryId"
+              class="flex min-w-0 gap-1.5"
+            >
+              <dt class="shrink-0 text-ink-subtle">
+                {{ t("audit.fields.repositoryId") }}
+              </dt>
+              <dd class="m-0 min-w-0 truncate font-mono text-ink">
+                {{ event.repositoryId }}
+              </dd>
+            </div>
+            <div
+              v-if="event.resultCode !== 'ok'"
+              class="flex min-w-0 gap-1.5"
+            >
+              <dt class="shrink-0 text-ink-subtle">
+                {{ t("audit.fields.resultCode") }}
+              </dt>
+              <dd class="m-0 min-w-0 truncate font-mono text-ink">
+                {{ event.resultCode }}
               </dd>
             </div>
           </dl>

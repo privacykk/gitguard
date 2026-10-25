@@ -20,13 +20,17 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gitguard_config::{AppConfig, HookStatus};
+use gitguard_audit::{IdentityAuditAction, IdentityAuditEvent};
+use gitguard_config::{
+    AppConfig, BindingMode, BranchRuleConfig, HookStatus, IdentityConfig, IdentityStatus,
+    RemoteRecord,
+};
 use gitguard_core::{
-    CommitInfo, ConfirmationDecision, GitGuardError, PushConfirmationRequest,
+    CommitInfo, ConfirmationDecision, Decision, GitGuardError, PushConfirmationRequest,
     PushConfirmationResponse, Result,
 };
 use gitguard_ipc::{IpcHandler, IpcServer};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use uuid::Uuid;
 
@@ -60,6 +64,16 @@ const ERROR_INTERNAL: &str = "internal_error";
 const ERROR_AUDIT_UNREADABLE: &str = "audit_unreadable";
 /// 诊断摘要写盘失败。
 const ERROR_DIAGNOSTICS_WRITE_FAILED: &str = "diagnostics_write_failed";
+/// 提交身份字段不合法（名称/邮箱形状不对）。
+const ERROR_IDENTITY_INVALID: &str = "identity_invalid";
+/// 要引用或删除的身份 id 在配置里不存在。
+const ERROR_IDENTITY_NOT_FOUND: &str = "identity_not_found";
+/// 身份仍被仓库显式绑定（或它是默认身份）且没有给出接替它的身份。
+const ERROR_IDENTITY_IN_USE: &str = "identity_in_use";
+/// 分支规则不合法（模式含禁止字符、决策不是稳定取值）。
+const ERROR_BRANCH_RULE_INVALID: &str = "branch_rule_invalid";
+/// 读取仓库 remote 失败，无法刷新快照。
+const ERROR_REMOTE_SYNC_FAILED: &str = "remote_sync_failed";
 
 /// 允许的最小确认超时；0 秒等于立刻失败，对用户没有意义。
 const MIN_TIMEOUT_SECONDS: u64 = 1;
@@ -69,6 +83,9 @@ const MAX_TIMEOUT_SECONDS: u64 = 3600;
 
 /// 审计页一次读取的事件条数（取最新的一批）。
 const AUDIT_PAGE_LIMIT: usize = 200;
+
+/// 身份审计事件的结果稳定码：命令成功。
+const IDENTITY_RESULT_OK: &str = "ok";
 
 /// 诊断摘要里附带的最近事件条数。
 const DIAGNOSTIC_EVENT_LIMIT: usize = 10;
@@ -91,6 +108,14 @@ struct CommandError {
 
 fn command_error(code: &'static str) -> CommandError {
     CommandError { code }
+}
+
+/// 写往 `stderr` 的每一行都先过审计/诊断同一套脱敏与控制字符过滤。
+///
+/// 桌面端的错误信息常带用户选的路径或 Git 的原始输出（可能含凭据 URL）；
+/// CLI 侧的同一约定见 `gitguard-cli::report`，两边复用 `redact_field`，不各写一套规则。
+fn warn_line(message: &str) {
+    eprintln!("{}", gitguard_audit::redact_field(message));
 }
 
 /// 待确认推送的展示数据（前端 `PushConfirmation.vue` 使用）。
@@ -126,6 +151,8 @@ struct RefPreviewView {
 struct SettingsView {
     global: GlobalSettingsView,
     repositories: Vec<RepositoryView>,
+    /// 已登记的提交身份列表。
+    identities: Vec<IdentityView>,
     /// 配置文件损坏等问题的稳定错误码；有值时禁止写盘。
     config_error: Option<&'static str>,
     /// IPC 服务未能启动的错误码；有值时 Hook 一定连不上，推送会被拒绝。
@@ -134,13 +161,19 @@ struct SettingsView {
     config_path: String,
 }
 
-/// 全局设置：只影响未登记的仓库。
-#[derive(Debug, Clone, Copy, Serialize)]
+/// 全局设置：只影响未登记的仓库与紧急开关。
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GlobalSettingsView {
     /// 未登记仓库是否需要推送确认；登记过的仓库各看自己的开关。
     require_confirmation_for_unregistered_repositories: bool,
     confirmation_timeout_seconds: u64,
+    /// 紧急禁用：开启后所有 push 一律拒绝。
+    emergency_push_disabled: bool,
+    /// 显式禁止推送的身份 id 清单。
+    denied_identity_ids: Vec<String>,
+    /// 全局默认提交身份 id；只作用于继承模式的仓库。
+    default_identity_id: Option<String>,
 }
 
 /// 仓库列表项。
@@ -151,6 +184,55 @@ struct RepositoryView {
     canonical_path: String,
     push_confirmation_enabled: bool,
     hook_status: HookStatus,
+    /// 绑定的提交身份 id（`None` 表示未绑定）。
+    bound_identity_id: Option<String>,
+    /// 绑定模式的稳定码：`inherit` / `explicit`。
+    binding_mode: &'static str,
+    /// 配置层的绑定状态：`unbound` / `inherited` / `explicit` / `binding_broken`。
+    ///
+    /// 这里不读 Git，因此不反映「Git 实际配了什么」；那个结果只能由
+    /// `inspect_identity_config` 返回。
+    identity_status: &'static str,
+    /// 分支规则（前端展示与编辑；判定在 Rust 策略层）。
+    branch_rules: Vec<BranchRuleView>,
+    /// remote 快照；URL 已脱敏，不暴露内嵌凭据。
+    remotes: Vec<RemoteView>,
+}
+
+/// 一条分支规则的展示形状：模式 + 稳定决策码（`allow`/`deny`/`confirm`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BranchRuleView {
+    pattern: String,
+    decision: &'static str,
+}
+
+/// 一条 remote 快照的展示形状；URL 已脱敏。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteView {
+    name: String,
+    url: String,
+    /// fetch URL；与 push URL 相同时为 `None`（不是「没有 fetch URL」）。
+    fetch_url: Option<String>,
+}
+
+/// 提交身份列表项（committer 元数据，不是远端认证凭据）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityView {
+    identity_id: String,
+    label: String,
+    name: String,
+    email: String,
+    /// 是否命中全局禁止清单。
+    denied: bool,
+    /// 启用状态的稳定码：`active` / `disabled`。
+    status: &'static str,
+    /// 是否为全局默认身份。
+    is_default: bool,
+    /// 显式绑定到该身份的仓库数量：编辑/删除前的影响面。
+    referenced_repo_count: usize,
 }
 
 /// 审计页需要的全部数据：文件位置、保留策略与实际事件。
@@ -174,6 +256,64 @@ struct AuditLogView {
     config_error: Option<&'static str>,
     /// IPC 服务启动失败的错误码。
     ipc_error: Option<&'static str>,
+    /// 身份 / 绑定变更事件（同样按「新 → 旧」排列）。
+    identity_events: Vec<IdentityAuditEventView>,
+}
+
+/// 单条身份变更事件的前端形状。
+///
+/// 只记录配置怎么变了：展示名与 id 已在写入时脱敏，时间文本在 Rust 侧格式化。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityAuditEventView {
+    timestamp_epoch_secs: u64,
+    timestamp: String,
+    /// 动作稳定码（`identity_created` / `repository_bound` 等）。
+    action: &'static str,
+    result_code: String,
+    target_label: Option<String>,
+    target_id: Option<String>,
+    repository_id: Option<String>,
+}
+
+/// 一个仓库的身份配置诊断结果。
+///
+/// 只读：不写 Git 配置、不做网络探测、不参与任何放行判定。
+/// `name` / `email` 是用户自己登记的元数据，可以回显；URL 一律脱敏。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityConfigView {
+    /// 稳定码：`aligned` / `git_config_mismatch` / `unbound` / `binding_broken` / `indeterminate`。
+    status: &'static str,
+    /// 配置层预期的身份；没有生效身份时为 `None`。
+    expected: Option<IdentityFieldView>,
+    /// Git 实际生效的身份；读取失败时为 `None`（此时 `status` 为 `indeterminate`）。
+    actual: Option<IdentityFieldView>,
+    /// 每一层配置的来源；前端据此说明「值从哪里来」。
+    layers: Vec<IdentityLayerView>,
+    /// 环境变量是否覆盖了提交身份或配置文件位置（只记存在性，不记值）。
+    env_override: bool,
+    /// 预期与实际不一致；等价于 `status == git_config_mismatch`。
+    mismatch: bool,
+}
+
+/// 一组 name / email 值（预期或实际）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityFieldView {
+    name: Option<String>,
+    email: Option<String>,
+}
+
+/// 一条 Git 配置项及其来源层。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityLayerView {
+    key: String,
+    value: String,
+    /// 来源层稳定码：`local` / `worktree` / `global` / `system` / `command_line` /
+    /// `standard_input` / `unknown`。
+    scope: &'static str,
 }
 
 /// 单条审计事件的前端形状；字段统一 camelCase，与其它视图一致。
@@ -256,13 +396,139 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl RepositoryView {
-    fn from_config(repo: &gitguard_config::RepoConfig) -> Self {
+    fn from_config(config: &AppConfig, repo: &gitguard_config::RepoConfig) -> Self {
         Self {
             repository_id: repo.repository_id.clone(),
             canonical_path: repo.canonical_path.clone(),
             push_confirmation_enabled: repo.push_confirmation_enabled,
             hook_status: repo.hook_status,
+            bound_identity_id: repo.bound_identity_id.clone(),
+            binding_mode: binding_mode_code(repo.binding_mode),
+            identity_status: binding_state_code(config, repo),
+            branch_rules: repo
+                .branch_rules
+                .iter()
+                .map(|rule| BranchRuleView {
+                    pattern: rule.pattern.clone(),
+                    decision: decision_code(rule.decision),
+                })
+                .collect(),
+            remotes: repo
+                .remotes
+                .iter()
+                .map(|remote| RemoteView {
+                    name: remote.name.clone(),
+                    url: gitguard_audit::redact_url(&remote.url),
+                    fetch_url: remote.fetch_url.as_deref().map(gitguard_audit::redact_url),
+                })
+                .collect(),
         }
+    }
+}
+
+/// 绑定模式的稳定码。
+fn binding_mode_code(mode: BindingMode) -> &'static str {
+    match mode {
+        BindingMode::Inherit => "inherit",
+        BindingMode::Explicit => "explicit",
+    }
+}
+
+/// 把前端传来的稳定码解析为绑定模式；未知取值拒绝（fail-closed，不默认显式绑定）。
+fn parse_binding_mode(code: &str) -> std::result::Result<BindingMode, CommandError> {
+    match code {
+        "inherit" => Ok(BindingMode::Inherit),
+        "explicit" => Ok(BindingMode::Explicit),
+        _ => Err(command_error(ERROR_IDENTITY_INVALID)),
+    }
+}
+
+/// 身份启用状态的稳定码。
+fn identity_status_code(status: IdentityStatus) -> &'static str {
+    match status {
+        IdentityStatus::Active => "active",
+        IdentityStatus::Disabled => "disabled",
+    }
+}
+
+/// 把前端传来的稳定码解析为启用状态；未知取值拒绝。
+fn parse_identity_status(code: &str) -> std::result::Result<IdentityStatus, CommandError> {
+    match code {
+        "active" => Ok(IdentityStatus::Active),
+        "disabled" => Ok(IdentityStatus::Disabled),
+        _ => Err(command_error(ERROR_IDENTITY_INVALID)),
+    }
+}
+
+/// 配置层的绑定状态（不读 Git）。
+///
+/// 与 `gitguard_config::check_identity_config(config, repo, None)` 的方向一致：
+/// 绑定失效必须比「未绑定 / 已绑定」更优先地报出来，不能静默回落。
+fn binding_state_code(config: &AppConfig, repo: &gitguard_config::RepoConfig) -> &'static str {
+    let (identity, broken) = gitguard_config::effective_identity(config, repo);
+    if broken {
+        return "binding_broken";
+    }
+    match (identity, repo.binding_mode) {
+        (None, _) => "unbound",
+        (Some(_), BindingMode::Explicit) => "explicit",
+        (Some(_), BindingMode::Inherit) => "inherited",
+    }
+}
+
+/// 审计与提示用的身份展示名：没有填展示名时退回 `user.name`。
+fn identity_display_name(identity: &IdentityConfig) -> String {
+    if identity.label.is_empty() {
+        identity.name.clone()
+    } else {
+        identity.label.clone()
+    }
+}
+
+/// 把一条身份记录连同全局上下文转成前端视图。
+fn identity_view_of(config: &AppConfig, identity: &IdentityConfig) -> IdentityView {
+    let identity_id = &identity.identity_id;
+    IdentityView {
+        identity_id: identity_id.clone(),
+        label: identity.label.clone(),
+        name: identity.name.clone(),
+        email: identity.email.clone(),
+        denied: config
+            .global
+            .denied_identity_ids
+            .iter()
+            .any(|denied| denied == identity_id),
+        status: identity_status_code(identity.status),
+        is_default: config.global.default_identity_id.as_deref() == Some(identity_id),
+        referenced_repo_count: gitguard_config::referencing_repositories(config, identity_id).len(),
+    }
+}
+
+/// 把配置里的身份列表转成前端视图，并标出禁止/默认/被引用状态。
+fn identities_view(config: &AppConfig) -> Vec<IdentityView> {
+    config
+        .identities
+        .iter()
+        .map(|identity| identity_view_of(config, identity))
+        .collect()
+}
+
+/// 把内部 `Decision` 转成前端可翻译的稳定码；与策略层的取值一致。
+fn decision_code(decision: Decision) -> &'static str {
+    match decision {
+        Decision::Allow => "allow",
+        Decision::Deny => "deny",
+        Decision::RequireConfirmation => "confirm",
+    }
+}
+
+/// 把前端传来的稳定码解析为 `Decision`；未知取值拒绝（fail-closed，不默认允许）。
+fn parse_decision(code: &str) -> std::result::Result<Decision, CommandError> {
+    match code {
+        "allow" => Ok(Decision::Allow),
+        "deny" => Ok(Decision::Deny),
+        "confirm" => Ok(Decision::RequireConfirmation),
+        _ => Err(command_error(ERROR_BRANCH_RULE_INVALID)),
     }
 }
 
@@ -288,6 +554,21 @@ impl AuditEventView {
     }
 }
 
+impl IdentityAuditEventView {
+    /// 把身份变更事件转成前端形状；时区与脱敏已在写入/构造时完成。
+    fn from_event(event: &IdentityAuditEvent) -> Self {
+        Self {
+            timestamp_epoch_secs: event.timestamp_epoch_secs,
+            timestamp: gitguard_audit::format_epoch_utc(event.timestamp_epoch_secs),
+            action: event.action.as_str(),
+            result_code: event.result_code.clone(),
+            target_label: event.target_label.clone(),
+            target_id: event.target_id.clone(),
+            repository_id: event.repository_id.clone(),
+        }
+    }
+}
+
 impl AppState {
     /// 从磁盘加载配置；读取失败时使用默认值并记录错误码，
     /// 之后所有写操作都会拒绝，避免覆盖用户文件。
@@ -295,10 +576,10 @@ impl AppState {
         let (config, load_error) = match gitguard_config::load_config_from(&config_path) {
             Ok(config) => (config, None),
             Err(error) => {
-                eprintln!(
+                warn_line(&format!(
                     "gitguard: could not load the configuration at {}: {error}",
                     config_path.display()
-                );
+                ));
                 (AppConfig::default(), Some(ERROR_CONFIGURATION_UNREADABLE))
             }
         };
@@ -351,7 +632,9 @@ impl AppState {
         if changed {
             if let Err(error) = self.persist(&configuration) {
                 // 写盘失败不影响展示：内存里的状态仍然是最新的。
-                eprintln!("gitguard: could not save refreshed hook status: {error}");
+                warn_line(&format!(
+                    "gitguard: could not save refreshed hook status: {error}"
+                ));
             }
         }
 
@@ -359,7 +642,7 @@ impl AppState {
             .config
             .repositories
             .iter()
-            .map(RepositoryView::from_config)
+            .map(|repo| RepositoryView::from_config(&configuration.config, repo))
             .collect();
 
         SettingsView {
@@ -372,8 +655,12 @@ impl AppState {
                     .config
                     .global
                     .confirmation_timeout_seconds,
+                emergency_push_disabled: configuration.config.global.emergency_push_disabled,
+                denied_identity_ids: configuration.config.global.denied_identity_ids.clone(),
+                default_identity_id: configuration.config.global.default_identity_id.clone(),
             },
             repositories,
+            identities: identities_view(&configuration.config),
             config_error: configuration.load_error,
             ipc_error: *lock(&self.ipc_error),
             config_path: self.config_path.to_string_lossy().into_owned(),
@@ -382,9 +669,9 @@ impl AppState {
 
     /// 读取审计文件并整理成审计页数据。
     ///
-    /// 只读不写：审计事件由 CLI 在推送时写入，这里再写会造成同一次推送出现
-    /// 两条互相矛盾的记录。读取失败只返回错误码，界面提示「暂不可用」，
-    /// 不影响任何推送判断，也绝不把「读不到」当成「没有发生过推送」。
+    /// 推送事件只读不写：它们由 CLI 在推送时写入，这里再写会造成同一次推送出现
+    /// 两条互相矛盾的记录（身份变更事件则只由这里写入）。读取失败只返回错误码，
+    /// 界面提示「暂不可用」，不影响任何推送判断，也绝不把「读不到」当成「没有发生过推送」。
     fn audit_log(&self) -> AuditLogView {
         let (config_error, ipc_error) = {
             let configuration = lock(&self.configuration);
@@ -392,6 +679,7 @@ impl AppState {
         };
 
         let mut events = Vec::new();
+        let mut identity_events = Vec::new();
         let mut skipped_lines = 0;
         let mut truncated = false;
         let mut load_error = None;
@@ -405,14 +693,20 @@ impl AppState {
                     .rev()
                     .map(AuditEventView::from_event)
                     .collect();
+                identity_events = tail
+                    .identity_events
+                    .iter()
+                    .rev()
+                    .map(IdentityAuditEventView::from_event)
+                    .collect();
                 skipped_lines = tail.skipped_lines;
                 truncated = tail.truncated;
             }
             Err(error) => {
-                eprintln!(
+                warn_line(&format!(
                     "gitguard: could not read the audit log at {}: {error}",
                     self.audit_path.display()
-                );
+                ));
                 load_error = Some(ERROR_AUDIT_UNREADABLE);
             }
         }
@@ -427,6 +721,7 @@ impl AppState {
             load_error,
             config_error,
             ipc_error,
+            identity_events,
         }
     }
 
@@ -467,10 +762,10 @@ impl AppState {
                     )
                 }
                 Err(error) => {
-                    eprintln!(
+                    warn_line(&format!(
                         "gitguard: could not read the audit log at {}: {error}",
                         self.audit_path.display()
-                    );
+                    ));
                     (0, 0, Some(ERROR_AUDIT_UNREADABLE.to_string()), Vec::new())
                 }
             };
@@ -498,6 +793,11 @@ impl AppState {
     /// 顺序是「先安装 Hook、后记录配置」：安装失败就不留下「已保护」的假象；
     /// 记录失败时 Hook 已就位，界面上的状态会在下次刷新时修正为真实值。
     ///
+    /// 登记成功后会顺手同步一次 remote 快照（见 [`Self::sync_remotes`]）：
+    /// 策略层的 `remote_invalid` 只在「确实记录了快照」时才比较名称与 URL，
+    /// 不同步就等于让新登记的仓库空转这一层。读不到 remote 只往 `stderr` 记一行，
+    /// 不影响登记结果、不阻断 Hook 安装。
+    ///
     /// 已经登记过的路径只刷新 Hook 脚本（升级后用来清掉旧脚本的绕过判断），
     /// 沿用原来的 `repository_id` 与保护开关：重新添加不是「关闭保护」的捷径，
     /// 开关只能通过 [`Self::set_protection`] 显式修改。
@@ -520,21 +820,54 @@ impl AppState {
             ),
             None => (Uuid::new_v4().to_string(), enabled),
         };
+        // 下面要把 id 交给记录写入，同步快照时还要用它，先留一份。
+        let snapshot_repository_id = repository_id.clone();
 
         // Hook 里的仓库 id 必须与配置记录一致，CLI 才能判断记录是否丢失。
         gitguard_hook::install_hook(&canonical, cli, &repository_id)?;
         let status = gitguard_hook::check_hook_health(&canonical);
 
-        let view = {
-            let repo = gitguard_config::add_or_update_repo(
-                &mut configuration.config,
-                key.to_string(),
-                repository_id,
-                enabled,
-            );
-            repo.hook_status = status;
-            RepositoryView::from_config(repo)
-        };
+        gitguard_config::add_or_update_repo(
+            &mut configuration.config,
+            key.to_string(),
+            repository_id,
+            enabled,
+        )
+        .hook_status = status;
+
+        // 快照读不到不影响登记：没有 remote 的仓库、读失败的 `git remote` 调用
+        // 都只留一行 `stderr`，界面按「还没有快照」如实展示。
+        match gitguard_git::list_remotes(&canonical) {
+            Ok(infos) => {
+                let remotes = infos
+                    .into_iter()
+                    .map(|info| RemoteRecord {
+                        name: info.name,
+                        url: info.url,
+                        fetch_url: info.fetch_url,
+                    })
+                    .collect();
+                if let Err(error) = gitguard_config::set_remote_snapshot(
+                    &mut configuration.config,
+                    &snapshot_repository_id,
+                    remotes,
+                ) {
+                    warn_line(&format!(
+                        "gitguard: could not record the remote snapshot: {error}"
+                    ));
+                }
+            }
+            Err(error) => warn_line(&format!(
+                "gitguard: could not read the repository remotes: {error}"
+            )),
+        }
+
+        // 视图需要整份配置（绑定状态要参考全局默认），因此在可变借用结束后再构造。
+        let view = gitguard_config::find_repo(&configuration.config, key)
+            .map(|repo| RepositoryView::from_config(&configuration.config, repo))
+            .ok_or_else(|| {
+                GitGuardError::InvalidInput(format!("repository {key} was not recorded"))
+            })?;
         self.persist(&configuration)?;
 
         Ok(view)
@@ -567,14 +900,431 @@ impl AppState {
         self.persist(&configuration)
     }
 
-    /// 修改确认超时时间；超出允许区间直接拒绝，不静默夹取。
+    /// 开关紧急禁用：开启后策略层会拒绝所有 push。
+    fn set_emergency(&self, enabled: bool) -> Result<()> {
+        let mut configuration = lock(&self.configuration);
+        configuration.config.global.emergency_push_disabled = enabled;
+        self.persist(&configuration)
+    }
+
+    /// 把写盘错误统一映射成稳定错误码；命令层只往下传码，不传句子。
+    fn persist_command(
+        &self,
+        configuration: &Configuration,
+        context: &str,
+    ) -> std::result::Result<(), CommandError> {
+        self.persist(configuration).map_err(|error| {
+            warn_line(&format!("gitguard: {context}: {error}"));
+            command_error(ERROR_CONFIGURATION_WRITE_FAILED)
+        })
+    }
+
+    /// 记录一条身份 / 绑定变更事件。
+    ///
+    /// 写失败只打印一行 stderr，绝不改变已经成功的命令结果——与 CLI 的审计约定一致；
+    /// 审计不是安全边界，也不能被用来推断一次推送能不能放行。
+    fn record_identity_event(
+        &self,
+        action: IdentityAuditAction,
+        target_label: Option<&str>,
+        target_id: Option<&str>,
+        repository_id: Option<&str>,
+    ) {
+        let now = now_epoch_secs();
+        let event = IdentityAuditEvent::new(
+            now,
+            action,
+            IDENTITY_RESULT_OK,
+            target_label,
+            target_id,
+            repository_id,
+        );
+        if let Err(error) = gitguard_audit::append_identity_event_to(&self.audit_path, &event) {
+            warn_line(&format!(
+                "gitguard: could not record an identity audit event: {error}"
+            ));
+            return;
+        }
+        if let Err(error) = gitguard_audit::enforce_retention_at(&self.audit_path, now) {
+            warn_line(&format!(
+                "gitguard: could not apply the audit retention policy: {error}"
+            ));
+        }
+    }
+
+    /// 新增或更新一个提交身份；按 `identity_id` 命中已有记录。
+    ///
+    /// 同一邮箱可以有多个身份（不再按邮箱去重）；`identity_id` 为 `None` 时新建。
+    /// 字段形状由 config 层的写入边界校验，本层不自己解释邮箱规则。
+    fn save_identity(
+        &self,
+        identity_id: Option<String>,
+        label: String,
+        name: String,
+        email: String,
+    ) -> std::result::Result<IdentityView, CommandError> {
+        gitguard_config::validate_label(&label)
+            .and_then(|()| gitguard_config::validate_identity(&name, &email))
+            .map_err(|error| {
+                warn_line(&format!("gitguard: rejected an invalid identity: {error}"));
+                command_error(ERROR_IDENTITY_INVALID)
+            })?;
+
+        let mut configuration = lock(&self.configuration);
+        let id = identity_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let is_new = gitguard_config::find_identity(&configuration.config, &id).is_none();
+        let identity_id = gitguard_config::add_or_update_identity(
+            &mut configuration.config,
+            id,
+            label,
+            name,
+            email,
+            now_epoch_secs(),
+        )
+        .identity_id
+        .clone();
+        let view = gitguard_config::find_identity(&configuration.config, &identity_id)
+            .map(|identity| identity_view_of(&configuration.config, identity))
+            .ok_or_else(|| command_error(ERROR_IDENTITY_NOT_FOUND))?;
+        self.persist_command(&configuration, "could not save the identity")?;
+        drop(configuration);
+
+        self.record_identity_event(
+            if is_new {
+                IdentityAuditAction::IdentityCreated
+            } else {
+                IdentityAuditAction::IdentityUpdated
+            },
+            Some(&view.label),
+            Some(&identity_id),
+            None,
+        );
+        Ok(view)
+    }
+
+    /// 启用 / 停用一条提交身份。
+    ///
+    /// 停用默认身份会被拒（需先交接默认权），错误码 `identity_invalid`。
+    fn set_identity_status(
+        &self,
+        identity_id: &str,
+        status: IdentityStatus,
+    ) -> std::result::Result<(), CommandError> {
+        let mut configuration = lock(&self.configuration);
+        let Some(identity) = gitguard_config::find_identity(&configuration.config, identity_id)
+        else {
+            return Err(command_error(ERROR_IDENTITY_NOT_FOUND));
+        };
+        let label = identity_display_name(identity);
+        gitguard_config::set_identity_status(&mut configuration.config, identity_id, status)
+            .map_err(|error| {
+                warn_line(&format!(
+                    "gitguard: could not change the identity status: {error}"
+                ));
+                command_error(ERROR_IDENTITY_INVALID)
+            })?;
+        self.persist_command(&configuration, "could not save the identity status")?;
+        drop(configuration);
+
+        self.record_identity_event(
+            if status == IdentityStatus::Active {
+                IdentityAuditAction::IdentityEnabled
+            } else {
+                IdentityAuditAction::IdentityDisabled
+            },
+            Some(&label),
+            Some(identity_id),
+            None,
+        );
+        Ok(())
+    }
+
+    /// 设置（或取消）全局默认提交身份。
+    ///
+    /// 改默认值只影响继承模式的仓库，绝不回写任何仓库的显式绑定或 Git 配置。
+    fn set_default_identity(
+        &self,
+        identity_id: Option<String>,
+    ) -> std::result::Result<(), CommandError> {
+        let mut configuration = lock(&self.configuration);
+        let label = match &identity_id {
+            Some(id) => {
+                let Some(identity) = gitguard_config::find_identity(&configuration.config, id)
+                else {
+                    return Err(command_error(ERROR_IDENTITY_NOT_FOUND));
+                };
+                Some(identity_display_name(identity))
+            }
+            None => None,
+        };
+        gitguard_config::set_default_identity(&mut configuration.config, identity_id.as_deref())
+            .map_err(|error| {
+                warn_line(&format!(
+                    "gitguard: could not set the default identity: {error}"
+                ));
+                command_error(ERROR_IDENTITY_INVALID)
+            })?;
+        self.persist_command(&configuration, "could not save the default identity")?;
+        drop(configuration);
+
+        self.record_identity_event(
+            IdentityAuditAction::IdentityDefaultChanged,
+            label.as_deref(),
+            identity_id.as_deref(),
+            None,
+        );
+        Ok(())
+    }
+
+    /// 删除一个提交身份。
+    ///
+    /// 被仓库显式引用或它是默认身份时，必须给出已登记且启用的 `replacement`；
+    /// 否则不删（错误码 `identity_in_use`），避免留下悬空绑定或静默清空默认身份。
+    fn remove_identity(
+        &self,
+        identity_id: &str,
+        replacement: Option<&str>,
+    ) -> std::result::Result<(), CommandError> {
+        let mut configuration = lock(&self.configuration);
+        let Some(identity) = gitguard_config::find_identity(&configuration.config, identity_id)
+        else {
+            return Err(command_error(ERROR_IDENTITY_NOT_FOUND));
+        };
+        let label = identity_display_name(identity);
+        let is_default =
+            configuration.config.global.default_identity_id.as_deref() == Some(identity_id);
+        let referenced =
+            !gitguard_config::referencing_repositories(&configuration.config, identity_id)
+                .is_empty();
+        if replacement.is_none() && (is_default || referenced) {
+            return Err(command_error(ERROR_IDENTITY_IN_USE));
+        }
+        if let Some(replacement) = replacement {
+            match gitguard_config::find_identity(&configuration.config, replacement) {
+                None => return Err(command_error(ERROR_IDENTITY_NOT_FOUND)),
+                Some(target) if target.status != IdentityStatus::Active => {
+                    return Err(command_error(ERROR_IDENTITY_INVALID));
+                }
+                Some(_) => {}
+            }
+        }
+        gitguard_config::remove_identity(&mut configuration.config, identity_id, replacement)
+            .map_err(|error| {
+                warn_line(&format!("gitguard: could not remove the identity: {error}"));
+                command_error(ERROR_IDENTITY_IN_USE)
+            })?;
+        self.persist_command(&configuration, "could not remove the identity")?;
+        drop(configuration);
+
+        self.record_identity_event(
+            IdentityAuditAction::IdentityRemoved,
+            Some(&label),
+            Some(identity_id),
+            None,
+        );
+        Ok(())
+    }
+
+    /// 把身份加入/移出全局禁止清单；拒绝把不存在的身份加入清单。
+    fn set_identity_denied(&self, identity_id: &str, denied: bool) -> Result<()> {
+        let mut configuration = lock(&self.configuration);
+        if denied && gitguard_config::find_identity(&configuration.config, identity_id).is_none() {
+            return Err(GitGuardError::InvalidInput(format!(
+                "unknown identity id {identity_id}"
+            )));
+        }
+        let ids = &mut configuration.config.global.denied_identity_ids;
+        if denied {
+            if !ids.contains(&identity_id.to_string()) {
+                ids.push(identity_id.to_string());
+            }
+        } else {
+            ids.retain(|existing| existing != identity_id);
+        }
+        self.persist(&configuration)
+    }
+
+    /// 为仓库设置身份绑定（模式 + 目标身份）。
+    ///
+    /// 只落配置层的逻辑绑定：不写 Git 配置（那属于 P1 的「应用配置」动作）。
+    fn set_repo_binding(
+        &self,
+        repository_id: &str,
+        mode: BindingMode,
+        identity_id: Option<String>,
+    ) -> std::result::Result<(), CommandError> {
+        let mut configuration = lock(&self.configuration);
+        let Some(repo) = configuration
+            .config
+            .repositories
+            .iter()
+            .find(|repo| repo.repository_id == repository_id)
+        else {
+            return Err(command_error(ERROR_REPOSITORY_NOT_FOUND));
+        };
+        let repo_path = repo.canonical_path.clone();
+        // 仓库与目标身份分开预检，才能给出可区分的稳定错误码。
+        let identity_label = match mode {
+            BindingMode::Explicit => {
+                let Some(id) = identity_id.as_deref() else {
+                    return Err(command_error(ERROR_IDENTITY_INVALID));
+                };
+                match gitguard_config::find_identity(&configuration.config, id) {
+                    None => return Err(command_error(ERROR_IDENTITY_NOT_FOUND)),
+                    Some(target) if target.status != IdentityStatus::Active => {
+                        return Err(command_error(ERROR_IDENTITY_INVALID));
+                    }
+                    Some(target) => Some(identity_display_name(target)),
+                }
+            }
+            BindingMode::Inherit => None,
+        };
+        gitguard_config::set_repo_binding(
+            &mut configuration.config,
+            repository_id,
+            mode,
+            identity_id.as_deref(),
+        )
+        .map_err(|error| {
+            warn_line(&format!(
+                "gitguard: could not change the repository binding: {error}"
+            ));
+            command_error(ERROR_IDENTITY_INVALID)
+        })?;
+        self.persist_command(&configuration, "could not save the repository binding")?;
+        drop(configuration);
+
+        self.record_identity_event(
+            if mode == BindingMode::Explicit {
+                IdentityAuditAction::RepositoryBound
+            } else {
+                IdentityAuditAction::RepositoryUnbound
+            },
+            identity_label.as_deref().or(Some(&repo_path)),
+            identity_id.as_deref(),
+            Some(repository_id),
+        );
+        Ok(())
+    }
+
+    /// 只读诊断：比对配置层的预期身份与 Git 实际生效值。
+    ///
+    /// 不写 Git 配置、不做网络探测（不跑 `ssh -T` / `git ls-remote`）；结果只用于展示，
+    /// 不参与任何放行判定。Git 读取失败时按 `indeterminate` 报，绝不猜成「正常」。
+    fn inspect_identity_config(
+        &self,
+        repository_id: &str,
+    ) -> std::result::Result<IdentityConfigView, CommandError> {
+        // 诊断要起 Git 进程，先拷一份配置再释放锁，不拿着 Mutex 跨进程调用。
+        let config = lock(&self.configuration).config.clone();
+        let Some(repo) = config
+            .repositories
+            .iter()
+            .find(|repo| repo.repository_id == repository_id)
+        else {
+            return Err(command_error(ERROR_REPOSITORY_NOT_FOUND));
+        };
+
+        let expected = gitguard_config::effective_identity(&config, repo)
+            .0
+            .map(|identity| IdentityFieldView {
+                name: Some(identity.name.clone()),
+                email: Some(identity.email.clone()),
+            });
+
+        let effective = match gitguard_git::effective_identity(Path::new(&repo.canonical_path)) {
+            Ok(effective) => Some(effective),
+            Err(error) => {
+                warn_line(&format!(
+                    "gitguard: could not read the effective git identity: {error}"
+                ));
+                None
+            }
+        };
+        let actual = effective.as_ref().map(|effective| IdentityFieldView {
+            name: effective.name.clone(),
+            email: effective.email.clone(),
+        });
+        // 读成功但没配 `user.name` / `user.email`：按空值参与比较（预期与实际不符），
+        // 只有「读不到」才是不确定。
+        let actual_pair = effective.as_ref().map(|effective| {
+            (
+                effective.name.as_deref().unwrap_or(""),
+                effective.email.as_deref().unwrap_or(""),
+            )
+        });
+        let status = gitguard_config::check_identity_config(&config, repo, actual_pair).as_str();
+        let layers = effective
+            .as_ref()
+            .map(|effective| {
+                effective
+                    .layers
+                    .iter()
+                    .map(|entry| IdentityLayerView {
+                        key: entry.key.clone(),
+                        value: entry.value.clone(),
+                        scope: entry.scope.as_str(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let env_override = effective
+            .as_ref()
+            .is_some_and(|effective| effective.env_override);
+
+        Ok(IdentityConfigView {
+            status,
+            expected,
+            actual,
+            layers,
+            env_override,
+            mismatch: status == "git_config_mismatch",
+        })
+    }
+
+    /// 整体替换某个仓库的分支规则；模式与决策在 config 写入边界校验。
+    fn save_branch_rules(&self, repository_id: &str, rules: Vec<BranchRuleConfig>) -> Result<()> {
+        let mut configuration = lock(&self.configuration);
+        gitguard_config::set_branch_rules(&mut configuration.config, repository_id, rules)?;
+        self.persist(&configuration)
+    }
+
+    /// 从仓库实际 remote 刷新登记快照；不执行 push、不判断策略。
+    fn sync_remotes(&self, repository_id: &str) -> Result<()> {
+        let configuration = lock(&self.configuration);
+        let canonical = configuration
+            .config
+            .repositories
+            .iter()
+            .find(|repo| repo.repository_id == repository_id)
+            .map(|repo| PathBuf::from(&repo.canonical_path))
+            .ok_or_else(|| {
+                GitGuardError::InvalidInput(format!("unknown repository id {repository_id}"))
+            })?;
+        drop(configuration);
+
+        let infos = gitguard_git::list_remotes(&canonical)?;
+        let remotes = infos
+            .into_iter()
+            .map(|info| RemoteRecord {
+                name: info.name,
+                url: info.url,
+                fetch_url: info.fetch_url,
+            })
+            .collect();
+
+        let mut configuration = lock(&self.configuration);
+        gitguard_config::set_remote_snapshot(&mut configuration.config, repository_id, remotes)?;
+        self.persist(&configuration)
+    }
+
+    /// 设置确认超时时间（秒）；超出允许范围一律拒绝，避免配置写错导致 Hook 挂住。
     fn set_timeout(&self, seconds: u64) -> Result<()> {
         if !(MIN_TIMEOUT_SECONDS..=MAX_TIMEOUT_SECONDS).contains(&seconds) {
             return Err(GitGuardError::InvalidInput(format!(
-                "confirmation timeout must be between {MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS} seconds"
+                "timeout must be between {MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS} seconds"
             )));
         }
-
         let mut configuration = lock(&self.configuration);
         configuration.config.global.confirmation_timeout_seconds = seconds;
         self.persist(&configuration)
@@ -749,7 +1499,9 @@ impl IpcHandler for AppState {
         let view = match self.build_view(&request, timeout_seconds) {
             Ok(view) => view,
             Err(error) => {
-                eprintln!("gitguard: could not preview the push request {request_id}: {error}");
+                warn_line(&format!(
+                    "gitguard: could not preview the push request {request_id}: {error}"
+                ));
                 return error_response(ConfirmationDecision::Error, "commit list unavailable");
             }
         };
@@ -854,12 +1606,12 @@ async fn confirm_push(
     let outcome = tauri::async_runtime::spawn_blocking(move || app_state.confirm_push(&request_id))
         .await
         .map_err(|error| {
-            eprintln!("gitguard: the confirmation task failed: {error}");
+            warn_line(&format!("gitguard: the confirmation task failed: {error}"));
             command_error(ERROR_INTERNAL)
         })?;
 
     outcome.map_err(|error| {
-        eprintln!("gitguard: could not confirm the push: {error}");
+        warn_line(&format!("gitguard: could not confirm the push: {error}"));
         match error {
             ConfirmationError::NoPendingRequest => command_error(ERROR_NO_PENDING_REQUEST),
             ConfirmationError::RefChanged(_) => command_error(ERROR_REQUEST_INVALID),
@@ -909,7 +1661,9 @@ fn export_diagnostics(
     gitguard_audit::export_report(&report, config_dir)
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|error| {
-            eprintln!("gitguard: could not export the diagnostics: {error}");
+            warn_line(&format!(
+                "gitguard: could not export the diagnostics: {error}"
+            ));
             command_error(ERROR_DIAGNOSTICS_WRITE_FAILED)
         })
 }
@@ -928,12 +1682,16 @@ fn get_settings(state: State<'_, Arc<AppState>>) -> SettingsView {
 fn set_app_menu(locale: String, app: tauri::AppHandle) -> std::result::Result<(), CommandError> {
     let menu =
         menu::build_menu(&app, menu::MenuLanguage::from_locale(&locale)).map_err(|error| {
-            eprintln!("gitguard: could not build the application menu: {error}");
+            warn_line(&format!(
+                "gitguard: could not build the application menu: {error}"
+            ));
             command_error(ERROR_INTERNAL)
         })?;
 
     app.set_menu(menu).map_err(|error| {
-        eprintln!("gitguard: could not apply the application menu: {error}");
+        warn_line(&format!(
+            "gitguard: could not apply the application menu: {error}"
+        ));
         command_error(ERROR_INTERNAL)
     })?;
 
@@ -965,14 +1723,16 @@ fn add_repository(
     let target = resolve_repository_path(&path)?;
 
     let cli = resolve_cli_binary().map_err(|error| {
-        eprintln!("gitguard: {error}");
+        warn_line(&format!("gitguard: {error}"));
         command_error(ERROR_CLI_NOT_FOUND)
     })?;
 
     state
         .add_repository(&target, &cli, enabled)
         .map_err(|error| {
-            eprintln!("gitguard: could not add repository {path}: {error}");
+            warn_line(&format!(
+                "gitguard: could not add repository {path}: {error}"
+            ));
             match error {
                 GitGuardError::Internal(_) => command_error(ERROR_NOT_A_REPOSITORY),
                 _ => command_error(ERROR_HOOK_INSTALL_FAILED),
@@ -990,7 +1750,7 @@ fn toggle_repo_protection(
     state
         .set_protection(&repository_id, enabled)
         .map_err(|error| {
-            eprintln!("gitguard: could not toggle protection: {error}");
+            warn_line(&format!("gitguard: could not toggle protection: {error}"));
             if matches!(error, GitGuardError::InvalidInput(_)) {
                 command_error(ERROR_REPOSITORY_NOT_FOUND)
             } else {
@@ -1006,7 +1766,9 @@ fn set_unregistered_protection(
     state: State<'_, Arc<AppState>>,
 ) -> std::result::Result<(), CommandError> {
     state.set_unregistered_protection(enabled).map_err(|error| {
-        eprintln!("gitguard: could not change the unregistered repository setting: {error}");
+        warn_line(&format!(
+            "gitguard: could not change the unregistered repository setting: {error}"
+        ));
         command_error(ERROR_CONFIGURATION_WRITE_FAILED)
     })
 }
@@ -1018,11 +1780,164 @@ fn set_confirmation_timeout(
     state: State<'_, Arc<AppState>>,
 ) -> std::result::Result<(), CommandError> {
     state.set_timeout(seconds).map_err(|error| {
-        eprintln!("gitguard: could not set the confirmation timeout: {error}");
+        warn_line(&format!(
+            "gitguard: could not set the confirmation timeout: {error}"
+        ));
         if matches!(error, GitGuardError::InvalidInput(_)) {
             command_error(ERROR_INVALID_TIMEOUT)
         } else {
             command_error(ERROR_CONFIGURATION_WRITE_FAILED)
+        }
+    })
+}
+
+/// 前端编辑分支规则时传来的稳定形状；决策用可翻译的稳定码表示，
+/// 由 [`parse_decision`] 收窄为 `Decision`，避免直接依赖 `Decision` 的序列化格式。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BranchRuleInput {
+    pattern: String,
+    decision: String,
+}
+
+/// 开关紧急禁用：开启后策略层拒绝所有 push。
+#[tauri::command]
+fn set_emergency_push_disabled(
+    enabled: bool,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    state.set_emergency(enabled).map_err(|error| {
+        warn_line(&format!(
+            "gitguard: could not change the emergency switch: {error}"
+        ));
+        command_error(ERROR_CONFIGURATION_WRITE_FAILED)
+    })
+}
+
+/// 新增或更新一个提交身份（按 id 命中已有记录）。
+#[tauri::command]
+fn save_identity(
+    identity_id: Option<String>,
+    label: String,
+    name: String,
+    email: String,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<IdentityView, CommandError> {
+    state.save_identity(identity_id, label, name, email)
+}
+
+/// 删除一个提交身份；被引用或是默认身份时必须给出接替者。
+#[tauri::command]
+fn remove_identity(
+    identity_id: String,
+    replacement_id: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    state.remove_identity(&identity_id, replacement_id.as_deref())
+}
+
+/// 启用 / 停用一个提交身份（`status` 取 `active` / `disabled`）。
+#[tauri::command]
+fn set_identity_status(
+    identity_id: String,
+    status: String,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    let parsed = parse_identity_status(&status)?;
+    state.set_identity_status(&identity_id, parsed)
+}
+
+/// 设置（或取消）全局默认提交身份；`identity_id` 为 `None` 表示取消。
+#[tauri::command]
+fn set_default_identity(
+    identity_id: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    state.set_default_identity(identity_id)
+}
+
+/// 把身份加入/移出全局禁止清单。
+#[tauri::command]
+fn set_identity_denied(
+    identity_id: String,
+    denied: bool,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    state
+        .set_identity_denied(&identity_id, denied)
+        .map_err(|error| {
+            warn_line(&format!(
+                "gitguard: could not change the identity deny state: {error}"
+            ));
+            if matches!(error, GitGuardError::InvalidInput(_)) {
+                command_error(ERROR_IDENTITY_NOT_FOUND)
+            } else {
+                command_error(ERROR_CONFIGURATION_WRITE_FAILED)
+            }
+        })
+}
+
+/// 为仓库设置身份绑定模式（`inherit` / `explicit`）与目标身份。
+#[tauri::command]
+fn set_repo_binding(
+    repository_id: String,
+    mode: String,
+    identity_id: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    let parsed = parse_binding_mode(&mode)?;
+    state.set_repo_binding(&repository_id, parsed, identity_id)
+}
+
+/// 只读诊断一个仓库的身份配置（预期 vs Git 实际生效）。
+#[tauri::command]
+fn inspect_identity_config(
+    repository_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<IdentityConfigView, CommandError> {
+    state.inspect_identity_config(&repository_id)
+}
+
+/// 整体替换某个仓库的分支规则。
+#[tauri::command]
+fn set_branch_rules(
+    repository_id: String,
+    rules: Vec<BranchRuleInput>,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    let mut parsed = Vec::with_capacity(rules.len());
+    for rule in rules {
+        parsed.push(BranchRuleConfig {
+            pattern: rule.pattern,
+            decision: parse_decision(&rule.decision)?,
+        });
+    }
+    state
+        .save_branch_rules(&repository_id, parsed)
+        .map_err(|error| {
+            warn_line(&format!("gitguard: could not save branch rules: {error}"));
+            if matches!(error, GitGuardError::InvalidInput(_)) {
+                command_error(ERROR_BRANCH_RULE_INVALID)
+            } else {
+                command_error(ERROR_CONFIGURATION_WRITE_FAILED)
+            }
+        })
+}
+
+/// 从仓库实际 remote 刷新登记快照。
+#[tauri::command]
+fn sync_remotes(
+    repository_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    state.sync_remotes(&repository_id).map_err(|error| {
+        warn_line(&format!(
+            "gitguard: could not refresh the remote snapshot: {error}"
+        ));
+        if matches!(error, GitGuardError::InvalidInput(_)) {
+            command_error(ERROR_REPOSITORY_NOT_FOUND)
+        } else {
+            command_error(ERROR_REMOTE_SYNC_FAILED)
         }
     })
 }
@@ -1032,7 +1947,9 @@ fn start_ipc_server(state: &Arc<AppState>) -> Option<IpcServer> {
     let socket_path = match gitguard_ipc::default_socket_path() {
         Ok(path) => path,
         Err(error) => {
-            eprintln!("gitguard: could not resolve the IPC socket path: {error}");
+            warn_line(&format!(
+                "gitguard: could not resolve the IPC socket path: {error}"
+            ));
             return None;
         }
     };
@@ -1040,7 +1957,9 @@ fn start_ipc_server(state: &Arc<AppState>) -> Option<IpcServer> {
     match IpcServer::start(socket_path, Arc::clone(state)) {
         Ok(server) => Some(server),
         Err(error) => {
-            eprintln!("gitguard: could not start the IPC server: {error}");
+            warn_line(&format!(
+                "gitguard: could not start the IPC server: {error}"
+            ));
             None
         }
     }
@@ -1094,6 +2013,16 @@ pub fn run() {
             toggle_repo_protection,
             set_unregistered_protection,
             set_confirmation_timeout,
+            set_emergency_push_disabled,
+            save_identity,
+            remove_identity,
+            set_identity_status,
+            set_default_identity,
+            set_identity_denied,
+            set_repo_binding,
+            inspect_identity_config,
+            set_branch_rules,
+            sync_remotes,
         ])
         .run(tauri::generate_context!())
         // 启动期不可恢复错误：此时还没有窗口与日志通道，只能 panic 并打印原因。
@@ -1216,6 +2145,78 @@ mod tests {
             .expect("preview should build");
         assert_eq!(view.refs[0].kind, "rewrite");
         assert_eq!(view.refs[1].kind, "update");
+    }
+
+    #[test]
+    fn push_preview_rejects_when_shallow_history_is_missing() {
+        // M7 边界：浅克隆里缺远端基线对象时，预览列不出待推送提交，
+        // 必须报错拒绝而不是让用户盲签。
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        git(&repo.root, &["config", "user.name", "GitGuard Test"]);
+        git(
+            &repo.root,
+            &["config", "user.email", "gitguard@example.invalid"],
+        );
+        let bare = temp.path().join("remote.git");
+        git(
+            &repo.root,
+            &["init", "--bare", bare.to_str().expect("UTF-8 remote path")],
+        );
+        git(
+            &repo.root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                bare.to_str().expect("UTF-8 remote path"),
+            ],
+        );
+        commit(&repo, "initial commit");
+        git(&repo.root, &["push", "origin", "main"]);
+        // 先建浅克隆（graft 在当时的远端尖端），再让远端前进：
+        // 新的远端基线落在 graft 之前，浅仓库里没有这个对象。
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "--depth",
+                "1",
+                format!("file://{}", bare.to_str().expect("UTF-8 remote path")).as_str(),
+                "shallow",
+            ],
+        );
+        let shallow = temp.path().join("shallow");
+        fs::write(shallow.join("file.txt"), "shallow change\n").expect("write shallow change");
+        git(&shallow, &["add", "file.txt"]);
+        git(&shallow, &["commit", "-m", "shallow change"]);
+        commit(&repo, "remote advanced after clone");
+        git(&repo.root, &["push", "origin", "main"]);
+        let remote_tip = git_stdout(&bare, &["rev-parse", "refs/heads/main"])
+            .trim()
+            .to_owned();
+        let local = git_stdout(&shallow, &["rev-parse", "HEAD"])
+            .trim()
+            .to_owned();
+
+        let request = PushConfirmationRequest {
+            request_id: "request-shallow".into(),
+            repository_path: shallow.to_string_lossy().into_owned(),
+            remote_name: "origin".into(),
+            remote_url: "file:///tmp/remote.git".into(),
+            ref_updates: vec![gitguard_core::RefUpdate {
+                local_ref: "refs/heads/main".into(),
+                local_oid: local,
+                remote_ref: "refs/heads/main".into(),
+                remote_oid: remote_tip,
+            }],
+            timestamp_epoch_secs: 0,
+        };
+        let error = state
+            .build_view(&request, MIN_TIMEOUT_SECONDS)
+            .expect_err("missing history must not produce a preview");
+        assert!(matches!(error, GitGuardError::Internal(_)));
     }
 
     /// 往状态里放一条待确认请求，返回等待决定的一端；`deadline` 用于模拟超时。
@@ -1450,6 +2451,39 @@ mod tests {
     }
 
     #[test]
+    fn add_repository_records_the_remote_snapshot_without_a_manual_sync() {
+        // 回归：新登记的仓库必须自带 remote 快照，否则策略层的 `remote_invalid`
+        // 在这一层永远不会触发（空快照被当成「没有可比较的记录」直接放行）。
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        git(
+            &repo.root,
+            &["remote", "add", "origin", "https://example.com/a.git"],
+        );
+        let cli = temp.path().join("gitguard");
+        fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+
+        let view = state
+            .add_repository(&repo.root, &cli, true)
+            .expect("repository should be added");
+        assert_eq!(view.remotes.len(), 1, "登记时就应该拿到快照");
+        assert_eq!(view.remotes[0].name, "origin");
+
+        let persisted = gitguard_config::load_config_from(&temp.path().join("config.json"))
+            .expect("saved config should load");
+        assert_eq!(persisted.repositories[0].remotes.len(), 1);
+
+        // 没有 remote 的仓库（上面那些用例的 TestRepo）不能因此登记失败，
+        // 快照保持为空，界面按「还没有快照」展示。
+        let bare = TestRepo::new();
+        let bare_view = state
+            .add_repository(&bare.root, &cli, true)
+            .expect("repository without remotes should still be registrable");
+        assert!(bare_view.remotes.is_empty());
+    }
+
+    #[test]
     fn adding_a_registered_repository_keeps_its_switch_and_id() {
         // 回归：升级后按 README 重新添加已登记仓库，只应刷新 Hook 脚本；
         // 表单默认不勾选，但重新添加不得把已经开着的保护静默关掉。
@@ -1569,6 +2603,464 @@ mod tests {
                 .require_confirmation_for_unregistered_repositories
         );
         assert!(!persisted.repositories[0].push_confirmation_enabled);
+    }
+
+    #[test]
+    fn identity_lifecycle_persists_and_requires_a_replacement_when_in_use() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        let cli = temp.path().join("gitguard");
+        fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+        let view = state
+            .add_repository(&repo.root, &cli, true)
+            .expect("repository should be added");
+
+        let identity = state
+            .save_identity(
+                None,
+                "work".into(),
+                "Alice Li".into(),
+                "alice@example.com".into(),
+            )
+            .expect("save identity");
+        state
+            .set_identity_denied(&identity.identity_id, true)
+            .expect("deny identity");
+        state
+            .set_repo_binding(
+                &view.repository_id,
+                BindingMode::Explicit,
+                Some(identity.identity_id.clone()),
+            )
+            .expect("bind identity");
+
+        let settings = state.settings();
+        assert_eq!(settings.identities.len(), 1);
+        assert!(settings.identities[0].denied);
+        assert_eq!(settings.identities[0].status, "active");
+        assert_eq!(settings.identities[0].referenced_repo_count, 1);
+        assert_eq!(settings.repositories[0].binding_mode, "explicit");
+        assert_eq!(settings.repositories[0].identity_status, "explicit");
+        assert_eq!(
+            settings.repositories[0].bound_identity_id.as_deref(),
+            Some(identity.identity_id.as_str())
+        );
+
+        // 被显式绑定且没给接替者：拒绝删除，绑定与禁止项不变。
+        assert!(matches!(
+            state.remove_identity(&identity.identity_id, None),
+            Err(error) if error.code == ERROR_IDENTITY_IN_USE
+        ));
+        let settings = state.settings();
+        assert_eq!(settings.identities.len(), 1);
+
+        // 给出接替者：换绑与禁止项一起迁移，不留悬空引用。
+        let replacement = state
+            .save_identity(
+                None,
+                "personal".into(),
+                "Ada".into(),
+                "ada@example.com".into(),
+            )
+            .expect("save replacement");
+        state
+            .remove_identity(&identity.identity_id, Some(&replacement.identity_id))
+            .expect("remove with replacement");
+        let settings = state.settings();
+        assert_eq!(settings.identities.len(), 1);
+        assert_eq!(
+            settings.global.denied_identity_ids,
+            vec![replacement.identity_id.clone()]
+        );
+        assert_eq!(
+            settings.repositories[0].bound_identity_id.as_deref(),
+            Some(replacement.identity_id.as_str())
+        );
+
+        // 未知 id 拒绝。
+        assert!(matches!(
+            state.remove_identity("ghost", None),
+            Err(error) if error.code == ERROR_IDENTITY_NOT_FOUND
+        ));
+        // 接替者不存在也拒绝，且不留下半个换绑。
+        assert!(matches!(
+            state.remove_identity(&replacement.identity_id, Some("ghost")),
+            Err(error) if error.code == ERROR_IDENTITY_NOT_FOUND
+        ));
+        assert!(state.settings().identities.len() == 1);
+    }
+
+    #[test]
+    fn identities_are_keyed_by_id_and_allow_the_same_email() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+
+        let first = state
+            .save_identity(
+                None,
+                String::new(),
+                "Alice".into(),
+                "Alice@Example.com".into(),
+            )
+            .expect("save first");
+        let second = state
+            .save_identity(
+                None,
+                "renamed".into(),
+                "Alice Li".into(),
+                "  alice@example.com ".into(),
+            )
+            .expect("save second");
+
+        assert_ne!(
+            first.identity_id, second.identity_id,
+            "同一邮箱可以登记多个身份（设计 2.1）"
+        );
+        assert_eq!(state.settings().identities.len(), 2);
+
+        // 按 id 更新的是原记录，不新增也不换 id。
+        let updated = state
+            .save_identity(
+                Some(second.identity_id.clone()),
+                "renamed".into(),
+                "Alice Li".into(),
+                "alice@example.com".into(),
+            )
+            .expect("update by id");
+        assert_eq!(updated.identity_id, second.identity_id);
+        assert_eq!(state.settings().identities.len(), 2);
+
+        // 形状非法（邮箱、展示名含控制字符）一律拒绝。
+        assert!(matches!(
+            state.save_identity(None, String::new(), "Alice".into(), "not-an-email".into()),
+            Err(error) if error.code == ERROR_IDENTITY_INVALID
+        ));
+        assert!(matches!(
+            state.save_identity(
+                None,
+                "bad\u{1}label".into(),
+                "Alice".into(),
+                "alice@example.com".into()
+            ),
+            Err(error) if error.code == ERROR_IDENTITY_INVALID
+        ));
+    }
+
+    #[test]
+    fn default_identity_and_status_are_persisted_with_audit_events() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let first = state
+            .save_identity(None, String::new(), "Ada".into(), "ada@example.com".into())
+            .expect("save first");
+        let second = state
+            .save_identity(None, "备用".into(), "Bob".into(), "bob@example.com".into())
+            .expect("save second");
+
+        state
+            .set_default_identity(Some(first.identity_id.clone()))
+            .expect("set default");
+        let settings = state.settings();
+        assert_eq!(
+            settings.global.default_identity_id.as_deref(),
+            Some(first.identity_id.as_str())
+        );
+        assert!(settings
+            .identities
+            .iter()
+            .any(|identity| identity.identity_id == first.identity_id && identity.is_default));
+
+        // 默认身份不能直接停用；交接默认位后可以。
+        assert!(matches!(
+            state.set_identity_status(&first.identity_id, IdentityStatus::Disabled),
+            Err(error) if error.code == ERROR_IDENTITY_INVALID
+        ));
+        state
+            .set_default_identity(Some(second.identity_id.clone()))
+            .expect("handover");
+        state
+            .set_identity_status(&first.identity_id, IdentityStatus::Disabled)
+            .expect("disable the former default");
+        assert_eq!(
+            state
+                .settings()
+                .identities
+                .iter()
+                .find(|identity| identity.identity_id == first.identity_id)
+                .expect("first identity")
+                .status,
+            "disabled"
+        );
+
+        // 停用的身份不能成为默认。
+        assert!(matches!(
+            state.set_default_identity(Some(first.identity_id.clone())),
+            Err(error) if error.code == ERROR_IDENTITY_INVALID
+        ));
+        assert!(matches!(
+            state.set_default_identity(Some("ghost".into())),
+            Err(error) if error.code == ERROR_IDENTITY_NOT_FOUND
+        ));
+
+        // 身份事件与推送事件共用一个文件，按行形状分派；这里只应有身份行。
+        let tail =
+            gitguard_audit::read_events_from(&gitguard_audit::audit_file_path(temp.path()), 50)
+                .expect("read audit log");
+        assert!(tail.events.is_empty(), "身份变更不应产生推送事件");
+        let actions: Vec<&str> = tail
+            .identity_events
+            .iter()
+            .map(|event| event.action.as_str())
+            .collect();
+        assert!(actions.contains(&"identity_created"));
+        assert!(actions.contains(&"identity_default_changed"));
+        assert!(actions.contains(&"identity_disabled"));
+        assert_eq!(tail.skipped_lines, 0, "写入的行都应可解析");
+    }
+
+    #[test]
+    fn binding_mode_inherit_falls_back_to_the_default_identity_only() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        let cli = temp.path().join("gitguard");
+        fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+        let view = state
+            .add_repository(&repo.root, &cli, true)
+            .expect("repository should be added");
+        let identity = state
+            .save_identity(None, String::new(), "Ada".into(), "ada@example.com".into())
+            .expect("save identity");
+
+        // 继承模式 + 有默认身份 → inherited；改默认身份不会回写仓库绑定。
+        state
+            .set_default_identity(Some(identity.identity_id.clone()))
+            .expect("set default");
+        assert_eq!(
+            state.settings().repositories[0].identity_status,
+            "inherited"
+        );
+        assert_eq!(state.settings().repositories[0].bound_identity_id, None);
+
+        // 切回继承模式会清掉显式绑定；没有默认身份时就是未绑定。
+        state
+            .set_repo_binding(
+                &view.repository_id,
+                BindingMode::Explicit,
+                Some(identity.identity_id.clone()),
+            )
+            .expect("explicit bind");
+        state
+            .set_repo_binding(&view.repository_id, BindingMode::Inherit, None)
+            .expect("back to inherit");
+        state.set_default_identity(None).expect("clear default");
+        let settings = state.settings();
+        assert_eq!(settings.repositories[0].binding_mode, "inherit");
+        assert_eq!(settings.repositories[0].identity_status, "unbound");
+
+        // 未知取值 fail-closed：既不猜模式也不猜仓库。
+        assert!(matches!(
+            parse_binding_mode("whatever"),
+            Err(error) if error.code == ERROR_IDENTITY_INVALID
+        ));
+        assert!(matches!(
+            state.set_repo_binding("ghost", BindingMode::Inherit, None),
+            Err(error) if error.code == ERROR_REPOSITORY_NOT_FOUND
+        ));
+    }
+
+    #[test]
+    fn inspect_identity_config_is_read_only_and_reports_the_effective_layer() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        git(&repo.root, &["config", "user.name", "Ada Lovelace"]);
+        git(&repo.root, &["config", "user.email", "ada@example.com"]);
+        let cli = temp.path().join("gitguard");
+        fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+        let view = state
+            .add_repository(&repo.root, &cli, true)
+            .expect("repository should be added");
+
+        let bound = state
+            .save_identity(
+                None,
+                String::new(),
+                "Ada Lovelace".into(),
+                "ADA@example.com".into(),
+            )
+            .expect("save identity");
+        state
+            .set_repo_binding(
+                &view.repository_id,
+                BindingMode::Explicit,
+                Some(bound.identity_id.clone()),
+            )
+            .expect("bind");
+
+        let aligned = state
+            .inspect_identity_config(&view.repository_id)
+            .expect("inspect");
+        assert_eq!(aligned.status, "aligned");
+        assert!(!aligned.mismatch);
+        assert!(aligned
+            .layers
+            .iter()
+            .any(|layer| layer.scope == "local" && layer.key == "user.email"));
+
+        // 改绑另一个身份：Git 实际不会跟着变 → 不一致（只展示，绝不代用户写 Git）。
+        let other = state
+            .save_identity(None, String::new(), "Bob".into(), "bob@example.com".into())
+            .expect("save other");
+        state
+            .set_repo_binding(
+                &view.repository_id,
+                BindingMode::Explicit,
+                Some(other.identity_id.clone()),
+            )
+            .expect("rebind");
+        let mismatch = state
+            .inspect_identity_config(&view.repository_id)
+            .expect("inspect again");
+        assert_eq!(mismatch.status, "git_config_mismatch");
+        assert!(mismatch.mismatch);
+        assert_eq!(
+            mismatch.expected.expect("expected").name.as_deref(),
+            Some("Bob")
+        );
+        assert_eq!(
+            mismatch.actual.expect("actual").email.as_deref(),
+            Some("ada@example.com")
+        );
+        // 诊断是只读的：仓库本地配置没被动过。
+        assert_eq!(
+            git_stdout(&repo.root, &["config", "--local", "user.email"]).trim(),
+            "ada@example.com"
+        );
+
+        assert!(matches!(
+            state.inspect_identity_config("ghost"),
+            Err(error) if error.code == ERROR_REPOSITORY_NOT_FOUND
+        ));
+    }
+
+    #[test]
+    fn sync_remotes_records_a_distinct_fetch_url() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        git(
+            &repo.root,
+            &["remote", "add", "origin", "https://example.com/a.git"],
+        );
+        git(
+            &repo.root,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                "https://push.example.com/a.git",
+            ],
+        );
+        let cli = temp.path().join("gitguard");
+        fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+        let view = state
+            .add_repository(&repo.root, &cli, true)
+            .expect("repository should be added");
+
+        state.sync_remotes(&view.repository_id).expect("sync");
+
+        let settings = state.settings();
+        let remote = &settings.repositories[0].remotes[0];
+        assert_eq!(remote.url, "https://push.example.com/a.git");
+        assert_eq!(
+            remote.fetch_url.as_deref(),
+            Some("https://example.com/a.git")
+        );
+    }
+
+    #[test]
+    fn branch_rules_persist_with_stable_decision_codes() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        let cli = temp.path().join("gitguard");
+        fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+        let view = state
+            .add_repository(&repo.root, &cli, true)
+            .expect("repository should be added");
+
+        state
+            .save_branch_rules(
+                &view.repository_id,
+                vec![BranchRuleConfig {
+                    pattern: "release/**".into(),
+                    decision: Decision::Deny,
+                }],
+            )
+            .expect("save branch rules");
+
+        let settings = state.settings();
+        assert_eq!(settings.repositories[0].branch_rules.len(), 1);
+        assert_eq!(settings.repositories[0].branch_rules[0].decision, "deny");
+
+        // 空模式不落盘：写入边界校验；未知决策取值 fail-closed。
+        assert!(matches!(
+            state.save_branch_rules(
+                &view.repository_id,
+                vec![BranchRuleConfig {
+                    pattern: String::new(),
+                    decision: Decision::Allow,
+                }],
+            ),
+            Err(GitGuardError::InvalidInput(_))
+        ));
+        assert_eq!(
+            parse_decision("allow").expect("allow parses"),
+            Decision::Allow
+        );
+        assert_eq!(
+            parse_decision("maybe")
+                .expect_err("unknown decision must be rejected")
+                .code,
+            ERROR_BRANCH_RULE_INVALID
+        );
+    }
+
+    #[test]
+    fn sync_remotes_snapshots_and_redacts_urls() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let state = temp_state(&temp);
+        let repo = TestRepo::new();
+        let cli = temp.path().join("gitguard");
+        fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+        let view = state
+            .add_repository(&repo.root, &cli, true)
+            .expect("repository should be added");
+
+        git(
+            &repo.root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://user:secret@example.com/team/repo.git",
+            ],
+        );
+        state
+            .sync_remotes(&view.repository_id)
+            .expect("sync remotes");
+
+        let settings = state.settings();
+        assert_eq!(settings.repositories[0].remotes.len(), 1);
+        let remote = &settings.repositories[0].remotes[0];
+        assert_eq!(remote.name, "origin");
+        assert!(
+            !remote.url.contains("secret"),
+            "snapshot display must be redacted"
+        );
     }
 
     #[test]

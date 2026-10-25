@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// 对一次 push 请求的最终判定。
 ///
 /// 只有 [`Decision::Allow`] 映射为退出码 0；其余取值都让 push 终止（fail-closed）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decision {
     /// 明确放行。
     Allow,

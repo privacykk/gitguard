@@ -48,7 +48,7 @@ GitGuard 是本地优先的 Git 推送保护工具。前端为 Vue 3 + TypeScrip
 | `apps/desktop/src`         | Vue 界面、侧边栏页面导航（`navigation.ts`）、i18n 语言包、状态码映射与返回值形状校验、`components/ui` 公共展示组件，只展示状态，不做策略判断                                                                                                                                                             |
 | `apps/desktop/src-tauri`   | `AppState`（含审计路径）、IPC 服务端、Tauri commands（含 `get_audit_log` / `build_diagnostics` / `export_diagnostics`）、原生菜单构建（`menu.rs`）；确认时只回 `Confirmed`，不执行 Git                                                                                                                   |
 | `docs/`                    | 架构、安全、开发规范、MVP 路线图与桌面端界面规范                                                                                                                                                                                                                                                         |
-| `.vscode/settings.json`    | 工作区级编辑器配置：关闭 Vetur 校验，Vue 语言服务只走 Volar（详见 §6）                                                                                                                                                                                                                                   |
+| `.vscode/settings.json`    | 工作区级编辑器配置：关闭 Vetur 校验与 Prettier 格式化，Vue 语言服务只走 Volar，模板格式只由 ESLint 决定（详见 §6）                                                                                                                                                                                       |
 | `.github/workflows/ci.yml` | 唯一 CI 流水线                                                                                                                                                                                                                                                                                           |
 
 ## 4. 环境与命令
@@ -124,6 +124,8 @@ gitguard-cli ⇄ Unix Domain Socket ⇄ Tauri commands
 - 交付前，本次改动过的文件不得残留任何编辑器诊断：ESLint 错误/警告、`vue-tsc` 类型错误、Tailwind/CSS 建议项、Rust 的 `rust-analyzer` 告警都要清零。跑完 `pnpm lint` / `pnpm type-check` 不等于结束，还要检查编辑器里实际有没有红点或黄点。
 - 不允许用 `any`、`@ts-ignore`、`@ts-expect-error`、`eslint-disable`、`#[allow(...)]` 把诊断压下去。确有必要（第三方类型缺陷）时必须收紧在最小范围，并在同一行写明原因。
 - 编辑器报错与 `pnpm type-check` 结论相反时，先排查语言服务本身（扩展冲突、缓存、项目配置），再改代码。本仓库的已知案例：Vetur 与 Volar 同时启用会对 `import Foo from "./Foo.vue"` 报 `has no default export`，由 `.vscode/settings.json` 关闭 Vetur 校验解决，**不要因此改动组件导出方式**。
+- 格式化器不得抢走 `.vue` 模板的格式决定权：基准是 eslint-plugin-vue（`vue/html-indent`、`vue/max-attributes-per-line`、`vue/html-closing-bracket-newline`），而 Prettier 这类通用格式化器会把多个属性折到同一行，一次保存就制造整片噪声告警。`.vscode/settings.json` 已关闭 Vue 的保存时格式化并改由 ESLint 扩展 fix；发现文件被折行重排时用 `npx eslint <file> --fix` 修回，**不要把重排夹进功能提交**。
+- 取退出码时不要把检查命令接管道：`pnpm lint 2>&1 | tail -20` 的退出码属于 `tail`，会把失败读成通过。改用 `pnpm lint > /tmp/lint.log 2>&1; echo $?`，或显式读 `${pipestatus[1]}`。
 - `src/shims-vue.d.ts` 是给不识别 `.vue` 的语言服务兜底的声明，不得删除、不得在其中写 `any`；新增全局类型声明放进同目录的 `*.d.ts`，并确保 `tsconfig.json` 的 `include` 覆盖到。
 - 交付前主动用编辑器的诊断工具（`GetProblems` 或 Problems 面板）扫一遍本次改动文件及相邻被引用的文件，确认没有新增诊断。
 

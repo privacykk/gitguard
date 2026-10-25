@@ -109,6 +109,8 @@ cargo build -p gitguard-cli
 - 提交前，你改动过的文件在编辑器里必须没有报错或警告：ESLint、`vue-tsc`、Tailwind 建议项、`rust-analyzer` 都要清零。命令跑绿不等于完成，还要看 Problems 面板。
 - 不允许用 `any`、`@ts-ignore`、`@ts-expect-error`、`eslint-disable`、`#[allow(...)]` 压掉诊断；确有第三方类型缺陷时，把范围收到最小并写明原因。
 - 编辑器报错与 `pnpm type-check` 结论相反时，先排查语言服务再改代码。Vetur 与 Volar 同时启用会对 `import Foo from "./Foo.vue"` 报 `has no default export`，本仓库已在 `.vscode/settings.json` 关闭 Vetur 校验；不要为此改组件导出方式。
+- `.vue` 模板的格式由 eslint-plugin-vue 决定，不由通用格式化器决定。Prettier 会把多属性折到一行，与 `vue/max-attributes-per-line`、`vue/html-indent` 直接冲突，本仓库已在 `.vscode/settings.json` 关闭 Vue 的保存时格式化并改走 ESLint fix（未装 ESLint 扩展时该行为空操作，不会再有别的格式化器接手）。发现文件被整片重排时用 `npx eslint <file> --fix` 修回，不要夹在功能提交里。
+- 确认检查是否通过时看退出码本身：`pnpm lint 2>&1 | tail -20` 取到的是 `tail` 的退出码，会把失败读成通过；先重定向到文件再 `echo $?`。
 - `src/shims-vue.d.ts` 是不识别 `.vue` 的语言服务的兜底声明，不要删除，也不要在其中写 `any`；新的全局声明放进同目录 `*.d.ts` 并确保被 `tsconfig.json` 的 `include` 覆盖。
 
 ### 5.4 格式与文件

@@ -11,6 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
 use gitguard_core::{ConfirmationDecision, PushConfirmationRequest, PushConfirmationResponse};
@@ -21,6 +22,9 @@ use tempfile::TempDir;
 ///
 /// 桌面端写出的 Hook 会把自己的仓库 id 传给 CLI，CLI 靠它把 Hook 与配置记录对上。
 const REGISTERED_REPOSITORY_ID: &str = "00000000-0000-4000-8000-000000000000";
+
+/// 测试配置里固定的提交身份 id（只用于身份配置警告的回归用例）。
+const BOUND_IDENTITY_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 /// 一套隔离的 Git 测试环境：临时目录持有者 + 工作仓库 + 本地 bare remote。
 ///
@@ -95,6 +99,29 @@ impl GitFixture {
         fs::write(self.work.join("README.md"), contents).expect("change test file");
         git(&self.work, &["add", "README.md"]);
         git(&self.work, &["commit", "-m", "test change"]);
+    }
+
+    /// 同 [`Self::commit_change`]，但只这一次提交指定 committer 邮箱。
+    ///
+    /// 走 `GIT_COMMITTER_EMAIL`，不改仓库配置，因此可以造出「形状非法的 committer
+    /// 邮箱」这种 Git 本身接受、但 GitGuard 无法当成已登记身份的提交。
+    fn commit_change_with_committer(&self, contents: &str, committer_email: &str) {
+        fs::write(self.work.join("README.md"), contents).expect("change test file");
+        git(&self.work, &["add", "README.md"]);
+        let output = Command::new("git")
+            .args(["commit", "-m", "test change"])
+            .current_dir(&self.work)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_COMMITTER_EMAIL", committer_email)
+            .output()
+            .expect("commit with an explicit committer email");
+        assert!(
+            output.status.success(),
+            "git commit failed:\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn push(&self, args: &[&str]) -> Output {
@@ -178,6 +205,84 @@ impl GitFixture {
                 "canonical_path": canonical.to_str().expect("UTF-8 canonical path"),
                 "push_confirmation_enabled": enabled,
                 "hook_status": "Unknown"
+            }]
+        });
+        fs::write(
+            config_dir.join("config.json"),
+            serde_json::to_vec_pretty(&config).expect("serialize test config"),
+        )
+        .expect("write test config");
+    }
+
+    /// 写入一条带 remote 快照的记录（名称 + 登记的 push URL），用于验证
+    /// `pushurl` / URL rewrite 这些 Git 边界；`enabled` 控制该仓库的推送保护开关。
+    fn write_config_with_snapshot(
+        &self,
+        home: &Path,
+        remote_name: &str,
+        snapshot_url: &str,
+        enabled: bool,
+    ) {
+        let canonical = self
+            .work
+            .canonicalize()
+            .expect("canonicalize work repository");
+        let config_dir = self.config_dir(home);
+        fs::create_dir_all(&config_dir).expect("create config directory");
+
+        let config = serde_json::json!({
+            "schema_version": 1,
+            "global": {
+                "require_confirmation_for_unregistered_repositories": true,
+                "confirmation_timeout_seconds": 180
+            },
+            "repositories": [{
+                "repository_id": REGISTERED_REPOSITORY_ID,
+                "canonical_path": canonical.to_str().expect("UTF-8 canonical path"),
+                "push_confirmation_enabled": enabled,
+                "hook_status": "Unknown",
+                "remotes": [{ "name": remote_name, "url": snapshot_url }]
+            }]
+        });
+        fs::write(
+            config_dir.join("config.json"),
+            serde_json::to_vec_pretty(&config).expect("serialize test config"),
+        )
+        .expect("write test config");
+    }
+
+    /// 写入一条「仓库显式绑定到某个提交身份」的配置。
+    ///
+    /// 绑定邮箱与仓库本地 `user.email`（gitguard@example.invalid）是否一致，
+    /// 决定 CLI 是否输出身份配置警告行；`enabled` 是该仓库的推送保护开关。
+    fn write_config_with_bound_identity(&self, home: &Path, enabled: bool, bound_email: &str) {
+        let canonical = self
+            .work
+            .canonicalize()
+            .expect("canonicalize work repository");
+        let config_dir = self.config_dir(home);
+        fs::create_dir_all(&config_dir).expect("create config directory");
+
+        let config = serde_json::json!({
+            "schema_version": 1,
+            "global": {
+                "require_confirmation_for_unregistered_repositories": true,
+                "confirmation_timeout_seconds": 180
+            },
+            "identities": [{
+                "identity_id": BOUND_IDENTITY_ID,
+                "label": "",
+                "name": "GitGuard Bound",
+                "email": bound_email,
+                "status": "Active"
+            }],
+            "repositories": [{
+                "repository_id": REGISTERED_REPOSITORY_ID,
+                "canonical_path": canonical.to_str().expect("UTF-8 canonical path"),
+                "push_confirmation_enabled": enabled,
+                "hook_status": "Unknown",
+                "binding_mode": "Explicit",
+                "bound_identity_id": BOUND_IDENTITY_ID
             }]
         });
         fs::write(
@@ -650,6 +755,47 @@ fn real_mode_allows_push_when_protection_is_disabled_for_the_repository() {
 }
 
 #[test]
+fn identity_config_mismatch_is_a_warning_line_and_not_a_decision() {
+    // 回归：身份配置诊断只多一行警告。该确认的仍然只因为「没有确认服务」而失败，
+    // 不能把警告当成拒绝理由，也不能反过来把拒绝变成放行。
+    let fixture = GitFixture::new();
+    let home = fixture.isolated_home();
+    // 仓库本地 `user.email` 是 gitguard@example.invalid，绑定的身份是另一个邮箱。
+    fixture.write_config_with_bound_identity(&home, true, "someone-else@example.invalid");
+    fixture.install_real_hook();
+
+    let output = fixture.push_with_home(&home, &["push", "origin", "main"]);
+    assert!(
+        !output.status.success(),
+        "没有确认服务时 push 不得成功: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("[identity_config_mismatch]"),
+        "应多一行身份配置警告: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !try_git(
+            &fixture.remote,
+            &["show-ref", "--verify", "refs/heads/main"]
+        )
+        .status
+        .success(),
+        "被拒绝的 push 不得在远端留下 ref"
+    );
+
+    // 同一个仓库、同一个不一致的绑定，只把保护关掉：结果必须还是放行。
+    fixture.write_config_with_bound_identity(&home, false, "someone-else@example.invalid");
+    let output = fixture.push_with_home(&home, &["push", "origin", "main"]);
+    assert!(
+        output.status.success(),
+        "警告不得把放行改成拒绝: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn legacy_controlled_push_marker_no_longer_bypasses_confirmation() {
     // 回归：该标记曾是 CLI 里的静默放行开关，与 Hook 脚本里的同类判断构成两处绕过。
     // 现在放行只来自确认流程本身：设置它不得改变结果，也不能在远端留下 ref。
@@ -805,4 +951,657 @@ fn confirmed_force_push_updates_the_remote() {
     );
 
     drop(server);
+}
+
+/// 慢速确认处理器：每次请求先等 1 秒再回 `Confirmed`，用于验证并发推送。
+struct SlowConfirmingHandler {
+    calls: AtomicUsize,
+}
+
+/// 总是返回 `Error` 的处理器：模仿真实桌面端列不出提交时的回答。
+struct FailingHandler;
+
+impl IpcHandler for FailingHandler {
+    fn handle_push_request(&self, request: PushConfirmationRequest) -> PushConfirmationResponse {
+        PushConfirmationResponse {
+            request_id: request.request_id,
+            decision: ConfirmationDecision::Error,
+            message: "commit list unavailable".to_string(),
+        }
+    }
+}
+
+impl IpcHandler for SlowConfirmingHandler {
+    fn handle_push_request(&self, request: PushConfirmationRequest) -> PushConfirmationResponse {
+        std::thread::sleep(std::time::Duration::from_millis(1_000));
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        PushConfirmationResponse {
+            request_id: request.request_id,
+            decision: ConfirmationDecision::Confirmed,
+            message: "approved in test".to_string(),
+        }
+    }
+}
+
+#[test]
+fn separate_pushurl_is_what_gets_compared_against_the_snapshot() {
+    // M7 边界：remote 的 fetch 与 push 地址分离时，Hook 收到的是 push URL，
+    // 快照比较也必须以 push URL 为准；真实 push 落在推送目的地。
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    // fetch 与 push 地址分离：push 保持为原 remote（推送目的地），
+    // fetch 换到一个独立的空 bare，验证两边都不会被错当成对方。
+    let fetch_only = fixture._temp.path().join("fetch-only.git");
+    git(
+        &fixture.work,
+        &[
+            "init",
+            "--bare",
+            fetch_only.to_str().expect("UTF-8 fetch-only path"),
+        ],
+    );
+    git(
+        &fixture.work,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            fixture.remote.to_str().expect("UTF-8 remote path"),
+        ],
+    );
+    git(
+        &fixture.work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            fetch_only.to_str().expect("UTF-8 fetch-only path"),
+        ],
+    );
+    fixture.write_config_with_snapshot(
+        home,
+        "origin",
+        fixture.remote.to_str().expect("UTF-8 remote path"),
+        true,
+    );
+    fixture.install_real_hook();
+
+    let server = IpcServer::start(fixture.socket_path(home), Arc::new(ConfirmingHandler))
+        .expect("start the stub IPC server");
+    let output = fixture.push_with_home(home, &["push", "origin", "main"]);
+    assert!(
+        output.status.success(),
+        "快照与 push URL 一致时确认后应放行: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // 数据落在 push URL 目的地，而非 fetch URL 仓库。
+    assert_eq!(
+        fixture.remote_oid("refs/heads/main"),
+        git(&fixture.work, &["rev-parse", "refs/heads/main"]).stdout
+    );
+    assert!(
+        !try_git(&fetch_only, &["show-ref", "--verify", "refs/heads/main"])
+            .status
+            .success()
+    );
+
+    drop(server);
+}
+
+#[test]
+fn insteadof_url_rewrite_pushes_the_resolved_destination() {
+    // M7 边界：`url.<base>.insteadOf` 改写后，Hook 参数与 `remote get-url --push`
+    // 都是解析后的真实地址；登记快照与之一致时确认后正常放行。
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    let real = fixture
+        .remote
+        .to_str()
+        .expect("UTF-8 remote path")
+        .to_owned();
+    git(&fixture.work, &["config", "remote.origin.url", "alias:"]);
+    git(
+        &fixture.work,
+        &["config", &format!("url.{real}.insteadOf"), "alias:"],
+    );
+    fixture.write_config_with_snapshot(home, "origin", &real, true);
+    fixture.install_real_hook();
+
+    let server = IpcServer::start(fixture.socket_path(home), Arc::new(ConfirmingHandler))
+        .expect("start the stub IPC server");
+    let output = fixture.push_with_home(home, &["push", "origin", "main"]);
+    assert!(
+        output.status.success(),
+        "URL rewrite 解析后的地址与快照一致时应放行: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.remote_oid("refs/heads/main"),
+        git(&fixture.work, &["rev-parse", "refs/heads/main"]).stdout
+    );
+
+    drop(server);
+}
+
+#[test]
+fn worktree_push_hits_the_shared_hook_and_fails_closed() {
+    // M7 边界：linked worktree 共用主仓库的 hooks 目录，Hook 照常触发；
+    // worktree 自身的根不是登记路径，落回「未登记默认要确认」，
+    // 没有确认服务时拒绝，且远端 ref 未变化。
+    let fixture = GitFixture::new();
+    let home = fixture.isolated_home();
+    fixture.write_config(&home, true);
+    fixture.install_real_hook();
+    let worktree = fixture._temp.path().join("wt-push");
+    git(
+        &fixture.work,
+        &["worktree", "add", "../wt-push", "-b", "wt-branch"],
+    );
+
+    let output = Command::new("git")
+        .args(["push", "origin", "wt-branch"])
+        .current_dir(&worktree)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("push from worktree");
+
+    assert!(
+        !output.status.success(),
+        "worktree 未登记时不得静默放行: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !try_git(
+            &fixture.remote,
+            &["show-ref", "--verify", "refs/heads/wt-branch"]
+        )
+        .status
+        .success(),
+        "被拒绝的 push 不得在远端留下 ref"
+    );
+}
+
+#[test]
+fn detached_head_push_is_rejected_when_the_local_ref_cannot_be_reverified() {
+    // M7 边界：确认后重新校验时，本地 ref 必须还能解析到同一 OID；
+    // detached HEAD（或 ref 已被移走）时重新校验失败，按拒绝处理，远端不留下 ref。
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    fixture.write_config(home, true);
+    let head = String::from_utf8(git(&fixture.work, &["rev-parse", "HEAD"]).stdout)
+        .expect("UTF-8 oid")
+        .trim()
+        .to_owned();
+    // 未登记的 ref：本地没有 refs/heads/feature-detached，确认后的重新校验必然失败。
+    git(&fixture.work, &["checkout", "--detach", &head]);
+
+    let server = IpcServer::start(fixture.socket_path(home), Arc::new(ConfirmingHandler))
+        .expect("start the stub IPC server");
+    let stdin = format!(
+        "refs/heads/feature-detached {head} refs/heads/feature-detached {}\n",
+        "0".repeat(40)
+    );
+    let output = fixture.run_cli(
+        home,
+        &[
+            "hook",
+            "pre-push",
+            "--repository-id",
+            REGISTERED_REPOSITORY_ID,
+            "origin",
+            fixture.remote.to_str().expect("UTF-8 remote path"),
+        ],
+        &stdin,
+        &[],
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "本地 ref 无法重新校验时必须拒绝: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !try_git(
+            &fixture.remote,
+            &["show-ref", "--verify", "refs/heads/feature-detached"]
+        )
+        .status
+        .success(),
+        "被拒绝的 push 不得在远端留下 ref"
+    );
+
+    drop(server);
+}
+
+#[test]
+fn shallow_clone_fast_forward_push_is_previewable_and_confirmable() {
+    // M7 边界：浅克隆只截断更早的历史；远端基线正好在 graft 提交时，
+    // 待推送列表与重新校验都可用，确认后正常放行（退出 0）。
+    let fixture = GitFixture::new();
+    assert!(fixture.push(&["push", "origin", "main"]).status.success());
+    let shallow = fixture._temp.path().join("shallow");
+    git(
+        fixture._temp.path(),
+        &[
+            "clone",
+            "--depth",
+            "1",
+            format!(
+                "file://{}",
+                fixture.remote.to_str().expect("UTF-8 remote path")
+            )
+            .as_str(),
+            "shallow",
+        ],
+    );
+    fs::write(shallow.join("README.md"), "shallow change\n").expect("write shallow change");
+    git(&shallow, &["add", "README.md"]);
+    git(&shallow, &["commit", "-m", "shallow change"]);
+    let head = String::from_utf8(git(&shallow, &["rev-parse", "HEAD"]).stdout)
+        .expect("UTF-8 oid")
+        .trim()
+        .to_owned();
+    let graft = String::from_utf8(git(&shallow, &["rev-parse", "HEAD~1"]).stdout)
+        .expect("UTF-8 oid")
+        .trim()
+        .to_owned();
+
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    fixture.write_config(home, true);
+    let server = IpcServer::start(fixture.socket_path(home), Arc::new(ConfirmingHandler))
+        .expect("start the stub IPC server");
+    let stdin = format!("refs/heads/main {head} refs/heads/main {graft}\n");
+    let output = run_cli_in(
+        &shallow,
+        home,
+        fixture.remote.to_str().expect("UTF-8 remote path"),
+        &stdin,
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "浅克隆快进推送确认可放行: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    drop(server);
+}
+
+#[test]
+fn desktop_error_decision_blocks_push_and_preserves_remote_ref() {
+    // M7 时序：预览列不出提交（例如浅克隆缺历史、对象丢失）时，真实桌面端回 `Error`；
+    // CLI 必须按拒绝处理（退出 1），远端 ref 保持原样。
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    fixture.write_config(home, true);
+    let head = String::from_utf8(git(&fixture.work, &["rev-parse", "HEAD"]).stdout)
+        .expect("UTF-8 oid")
+        .trim()
+        .to_owned();
+
+    let server = IpcServer::start(fixture.socket_path(home), Arc::new(FailingHandler))
+        .expect("start the failing stub IPC server");
+    let stdin = format!(
+        "refs/heads/main {head} refs/heads/main {}\n",
+        "0".repeat(40)
+    );
+    let output = fixture.run_cli(
+        home,
+        &[
+            "hook",
+            "pre-push",
+            "--repository-id",
+            REGISTERED_REPOSITORY_ID,
+            "origin",
+            fixture.remote.to_str().expect("UTF-8 remote path"),
+        ],
+        &stdin,
+        &[],
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "桌面端回答 Error 时必须拒绝: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !try_git(
+            &fixture.remote,
+            &["show-ref", "--verify", "refs/heads/main"]
+        )
+        .status
+        .success(),
+        "被拒绝的 push 不得在远端留下 ref"
+    );
+
+    drop(server);
+}
+
+/// 在指定仓库目录里直接跑 CLI（隔离 HOME，stdin 由参数提供，另两个仓库也用同一套 socket）。
+fn run_cli_in(repo_dir: &Path, home: &Path, remote_url: &str, stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gitguard"))
+        .args([
+            "hook",
+            "pre-push",
+            "--repository-id",
+            REGISTERED_REPOSITORY_ID,
+            "origin",
+            remote_url,
+        ])
+        .current_dir(repo_dir)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gitguard");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait for gitguard")
+}
+
+#[test]
+fn concurrent_pushes_from_two_repositories_are_isolated() {
+    // M7 时序：两个仓库同时请求确认，传输层按连接隔离处理：两个都拿到
+    // 自己的响应、都退出 0，而不是串会话或互相阻塞。
+    let first = GitFixture::new();
+    let second = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    first.write_config(home, true);
+    second.write_config(home, true);
+
+    let handler = Arc::new(SlowConfirmingHandler {
+        calls: AtomicUsize::new(0),
+    });
+    let server = IpcServer::start(first.socket_path(home), Arc::clone(&handler))
+        .expect("start the slow stub IPC server");
+
+    let head_of = |fixture: &GitFixture| {
+        String::from_utf8(git(&fixture.work, &["rev-parse", "HEAD"]).stdout)
+            .expect("UTF-8 oid")
+            .trim()
+            .to_owned()
+    };
+    let spawn_cli = |fixture: &GitFixture| {
+        let head = head_of(fixture);
+        let stdin = format!(
+            "refs/heads/main {head} refs/heads/main {}\n",
+            "0".repeat(40)
+        );
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gitguard"))
+            .args([
+                "hook",
+                "pre-push",
+                "--repository-id",
+                REGISTERED_REPOSITORY_ID,
+                "origin",
+                fixture.remote.to_str().expect("UTF-8 remote path"),
+            ])
+            .current_dir(&fixture.work)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn gitguard");
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(stdin.as_bytes())
+            .expect("write stdin");
+        child
+    };
+
+    let child_a = spawn_cli(&first);
+    let child_b = spawn_cli(&second);
+    let a = child_a.wait_with_output().expect("wait first");
+    let b = child_b.wait_with_output().expect("wait second");
+
+    assert_eq!(
+        a.status.code(),
+        Some(0),
+        "第一个仓库应确认放行: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    assert_eq!(
+        b.status.code(),
+        Some(0),
+        "第二个仓库应确认放行: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    assert_eq!(handler.calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+
+    drop(server);
+}
+
+#[test]
+fn desktop_crash_mid_request_exits_with_an_ipc_error() {
+    // M7 时序：请求在等待确认时服务进程消失（崩溃/被停）：连接关闭不是确认，
+    // CLI 必须以 IPC 错误（7）退出，远端 ref 保持未创建。
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    fixture.write_config(home, true);
+    let head = String::from_utf8(git(&fixture.work, &["rev-parse", "HEAD"]).stdout)
+        .expect("UTF-8 oid")
+        .trim()
+        .to_owned();
+
+    let server = IpcServer::start(fixture.socket_path(home), Arc::new(ConfirmingHandler))
+        .expect("start the stub IPC server");
+    let stdin = format!(
+        "refs/heads/main {head} refs/heads/main {}\n",
+        "0".repeat(40)
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_gitguard"))
+        .args([
+            "hook",
+            "pre-push",
+            "--repository-id",
+            REGISTERED_REPOSITORY_ID,
+            "origin",
+            fixture.remote.to_str().expect("UTF-8 remote path"),
+        ])
+        .current_dir(&fixture.work)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gitguard");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+
+    drop(server);
+    let output = child
+        .wait_with_output()
+        .expect("wait for the crashed service");
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "服务消失必须按 IPC 错误退出: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !try_git(
+            &fixture.remote,
+            &["show-ref", "--verify", "refs/heads/main"]
+        )
+        .status
+        .success(),
+        "被拒绝的 push 不得在远端留下 ref"
+    );
+}
+
+#[test]
+fn direct_url_push_is_not_backed_by_the_registered_snapshot() {
+    // M7 边界：`git push <URL>` 不经 remote 名，Git 把 URL 原样当成 remote 名传给 Hook；
+    // 同步过快照的记录无法为这个「解析不出来的 remote 名」背书，按输入不可信要求确认——
+    // 即使该仓库开关是关的也不能跳过确认，拿不到确认服务即拒绝，远端 ref 不变。
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    fixture.write_config_with_snapshot(
+        home,
+        "origin",
+        fixture.remote.to_str().expect("UTF-8 remote path"),
+        false,
+    );
+    fixture.install_real_hook();
+
+    let output = fixture.push_with_home(
+        home,
+        &[
+            "push",
+            fixture.remote.to_str().expect("UTF-8 remote path"),
+            "refs/heads/main:refs/heads/main",
+        ],
+    );
+    assert!(
+        !output.status.success(),
+        "直接 URL 推送不得因开关关闭而跳过确认: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("gitguard:"),
+        "拒绝必须来自 GitGuard Hook 而不是 git 提前失败: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !try_git(
+            &fixture.remote,
+            &["show-ref", "--verify", "refs/heads/main"]
+        )
+        .status
+        .success(),
+        "被拒绝的 push 不得在远端留下 ref"
+    );
+}
+
+#[test]
+fn shared_hooks_path_hit_by_another_repository_still_requires_confirmation() {
+    // M7 边界：`core.hooksPath` 指向仓库外的共享目录，目录里的 Hook 携带仓库 A 的
+    // 登记 id；仓库 B 的 push 触发同一条 Hook 时，CLI 按 id 命中 A 的记录，保护开着
+    // 就照样要求确认，拿不到确认服务即拒绝，B 的远端 ref 不变。
+    let registered = GitFixture::new();
+    let other = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    registered.write_config(home, true);
+
+    let shared = other._temp.path().join("shared-hooks");
+    fs::create_dir_all(&shared).expect("create shared hooks directory");
+    let hook = shared.join("pre-push");
+    let binary = shell_quote(Path::new(env!("CARGO_BIN_EXE_gitguard")));
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nexec {binary} hook pre-push --repository-id {REGISTERED_REPOSITORY_ID} \"$@\"\n"
+        ),
+    )
+    .expect("write shared hook");
+    let mut permissions = fs::metadata(&hook)
+        .expect("read shared hook metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&hook, permissions).expect("make shared hook executable");
+    git(
+        &other.work,
+        &[
+            "config",
+            "core.hooksPath",
+            shared.to_str().expect("UTF-8 hooks path"),
+        ],
+    );
+
+    let output = other.push_with_home(home, &["push", "origin", "main"]);
+    assert!(
+        !output.status.success(),
+        "共享目录 Hook 命中受保护的登记记录时必须要求确认: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("gitguard:"),
+        "拒绝必须来自共享目录里的 GitGuard Hook: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !try_git(&other.remote, &["show-ref", "--verify", "refs/heads/main"])
+            .status
+            .success(),
+        "被拒绝的 push 不得在远端留下 ref"
+    );
+}
+
+#[test]
+fn committer_email_with_an_illegal_shape_cannot_be_allowed_by_a_disabled_switch() {
+    // 回归：形状非法的 committer 邮箱（不含 `@`）不能当成「合法但未登记」落到开关档，
+    // 否则关闭保护的仓库会把一条无法判断身份的提交直接放行。
+    // 同一个仓库、同一个开关，形状合法的邮箱应当照常放行——差异只来自邮箱形状。
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    fixture.write_config(home, false);
+
+    // 基线：先用 allow 把远端推进到首次提交，之后待推送的只有新造的那一条。
+    fixture.install_policy("allow");
+    assert!(fixture.push(&["push", "origin", "main"]).status.success());
+    fixture.install_real_hook();
+
+    // 对照：合法但未登记的邮箱 + 保护关闭 = 放行（既有契约）。
+    fixture.commit_change_with_committer("valid committer\n", "stranger@example.invalid");
+    let output = fixture.push_with_home(home, &["push", "origin", "main"]);
+    assert!(
+        output.status.success(),
+        "合法但未登记的邮箱在保护关闭时应放行: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let after_valid = fixture.remote_oid("refs/heads/main");
+
+    // 现在只把 committer 邮箱换成非法形状：身份无法判断 → 强制确认 →
+    // 拿不到确认服务即拒绝，远端 ref 停在上一轮的位置。
+    fixture.commit_change_with_committer("illegal committer\n", "not-an-email");
+    let output = fixture.push_with_home(home, &["push", "origin", "main"]);
+    assert!(
+        !output.status.success(),
+        "非法邮箱不得被保护开关放过去: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("gitguard:"),
+        "拒绝必须来自 GitGuard Hook: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fixture.remote_oid("refs/heads/main"),
+        after_valid,
+        "被拒绝的 push 不得移动远端 ref"
+    );
 }

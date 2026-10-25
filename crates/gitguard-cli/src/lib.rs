@@ -23,11 +23,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gitguard_audit::{reason, AuditChannel, AuditEventKind, AuditResult, AuditSubject};
-use gitguard_config::PushConfirmationState;
+use gitguard_config::{AppConfig, IdentityConfigStatus, RepoConfig, RepositoryMatch};
 use gitguard_core::{
     CliExitCode, ConfirmationDecision, Decision, GitGuardError, PushConfirmationRequest, RefUpdate,
 };
-use gitguard_policy::{evaluate, PrototypePolicy};
+use gitguard_policy::{
+    evaluate, evaluate_push, policy_reason, BranchRule, IdentityState, PolicyInput,
+    PrototypePolicy, RemoteState, RewriteState,
+};
 use uuid::Uuid;
 
 /// 确认超时至少留 1 秒：配置里写 0 时仍给桌面端一个响应机会，
@@ -96,16 +99,16 @@ impl AuditTrail {
             .subject
             .event(timestamp, event, result, reason_code, request_id, channel);
         if let Err(error) = gitguard_audit::append_event_to(path, &record) {
-            let _ = writeln!(
+            report(
                 stderr,
-                "gitguard: could not write the audit record: {error}"
+                &format!("gitguard: could not write the audit record: {error}"),
             );
             return;
         }
         if let Err(error) = gitguard_audit::enforce_retention_at(path, timestamp) {
-            let _ = writeln!(
+            report(
                 stderr,
-                "gitguard: could not apply the audit retention policy: {error}"
+                &format!("gitguard: could not apply the audit retention policy: {error}"),
             );
         }
     }
@@ -127,25 +130,32 @@ where
     finish(execute(args, input, stderr), stderr)
 }
 
+/// 所有写往 `stderr` 的文本都先过一道与审计/诊断相同的脱敏（[`gitguard_audit::redact_field`]）：
+/// 抹掉 URL 凭据、`KEY=VALUE` 秘密与已知 Token 前缀，过滤控制字符与 ANSI/bidi，
+/// 并截断到单行上限。固定文案（无秘密）原样通过，只有含外部输入的错误会被收敛。
+fn report<W: Write>(stderr: &mut W, message: &str) {
+    let _ = writeln!(stderr, "{}", gitguard_audit::redact_field(message));
+}
+
 /// 把执行结果写成提示与退出码：这是「结果 → 进程状态」的唯一映射点。
 fn finish<W: Write>(outcome: gitguard_core::Result<Outcome>, stderr: &mut W) -> i32 {
     match outcome {
         Ok(Outcome::Allow) => CliExitCode::Success.as_i32(),
         Ok(Outcome::AllowAfterConfirmation) => {
             // 确认之后由原来的 git push 继续发送数据，因此这里必须返回 0。
-            let _ = writeln!(
+            report(
                 stderr,
-                "gitguard: push confirmed; continuing with the original git push"
+                "gitguard: push confirmed; continuing with the original git push",
             );
             CliExitCode::Success.as_i32()
         }
         Ok(Outcome::Reject(exit_code)) => {
-            let _ = writeln!(stderr, "gitguard: push rejected");
+            report(stderr, "gitguard: push rejected");
             exit_code.as_i32()
         }
         Err(error) => {
             let exit_code = exit_code_for_error(&error);
-            let _ = writeln!(stderr, "gitguard: {error}");
+            report(stderr, &format!("gitguard: {error}"));
             exit_code.as_i32()
         }
     }
@@ -197,22 +207,89 @@ fn request_confirmation<W: Write>(
     let repo_key = path_to_key(&repo_path)?;
 
     let config = gitguard_config::load_config()?;
-    // 判定顺序见 `gitguard_config::push_confirmation_state`：用户显式关掉保护才直接放行；
-    // Hook 带着仓库 id 但配置里找不到记录时，按「记录丢失」处理，仍然要求确认。
-    match gitguard_config::push_confirmation_state(&config, repo_key, args.repository_id.as_deref())
-    {
-        PushConfirmationState::Disabled => return Ok(Outcome::Allow),
-        PushConfirmationState::Required => {}
-        PushConfirmationState::RecordMissing => {
-            // 无法判断用户原本的开关，所以不静默放行；提示里不拼仓库路径，避免输出未过滤的输入。
-            let _ = writeln!(
+    let remote_name = args.remote_name.as_deref().unwrap_or_default();
+
+    // 解析登记记录：带 id 先按 id 查，不带 id 按规范路径查。
+    // 记录丢失（Hook 有 id 但配置无对应记录）时无法知道用户原本的开关，按「需要确认」处理。
+    let matched =
+        gitguard_config::resolve_repository(&config, repo_key, args.repository_id.as_deref());
+    let (record, protection, repo) = match matched {
+        RepositoryMatch::Found(found) => (
+            Some(found.repository_id.as_str()),
+            Some(found.push_confirmation_enabled),
+            Some(found),
+        ),
+        RepositoryMatch::RecordMissing => (None, Some(true), None),
+        RepositoryMatch::Unregistered => (None, None, None),
+    };
+
+    // 收集本次 push 的全部事实，交给纯逻辑的策略层按优先级裁决。
+    let rewrites: Vec<RewriteState> = updates
+        .iter()
+        .map(|update| rewrite_state(&repo_path, update))
+        .collect();
+    let branch_rules: Vec<BranchRule> = repo
+        .map(|repo| {
+            repo.branch_rules
+                .iter()
+                .map(|rule| BranchRule {
+                    pattern: rule.pattern.clone(),
+                    decision: rule.decision,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let remote = remote_state(repo, &repo_path, remote_name);
+    let identity = identity_state(&config, &repo_path, remote_name, updates);
+
+    let input = PolicyInput {
+        emergency_disabled: config.global.emergency_push_disabled,
+        updates,
+        rewrites: &rewrites,
+        repository_record: record,
+        repository_protection: protection,
+        unregistered_default: if config
+            .global
+            .require_confirmation_for_unregistered_repositories
+        {
+            Decision::RequireConfirmation
+        } else {
+            Decision::Allow
+        },
+        remote,
+        identity,
+        denied_identity_ids: &config.global.denied_identity_ids,
+        branch_rules: &branch_rules,
+    };
+    let result = evaluate_push(&input)?;
+
+    match result.decision {
+        Decision::Allow => return Ok(Outcome::Allow),
+        Decision::Deny => {
+            // 明确拒绝：只回显稳定原因码，不拼入任何未过滤的外部输入。
+            report(
                 stderr,
-                "gitguard: no GitGuard record matches this repository's hook (the config was removed \
-                 or the directory moved); confirmation is still required, re-add the repository in \
-                 the desktop app to restore its setting"
+                &format!("gitguard: push blocked by policy ({})", result.reason_code),
             );
+            return Ok(Outcome::Reject(CliExitCode::Denied));
         }
+        Decision::RequireConfirmation => {}
     }
+
+    // 需要确认：记录丢失时提示用户重新登记（不带 id 的旧脚本 / 配置回滚）。
+    // 提示里不拼仓库路径，避免输出未过滤的输入。
+    if result.reason_code == policy_reason::REPOSITORY_RECORD_MISSING {
+        report(
+            stderr,
+            "gitguard: no GitGuard record matches this repository's hook (the config was removed \
+             or the directory moved); confirmation is still required, re-add the repository in \
+             the desktop app to restore its setting",
+        );
+    }
+
+    // 只读诊断：绑定身份与仓库实际生效的 Git 配置不一致时提示一行。
+    // 终端与桌面两条确认通道都会经过这里，且警告不参与判定（见函数注释）。
+    report_identity_config_warnings(stderr, &config, repo, &repo_path);
 
     let timeout = Duration::from_secs(
         config
@@ -223,9 +300,9 @@ fn request_confirmation<W: Write>(
 
     let audit = AuditTrail::new(repo_key, args, updates);
     if !audit.is_enabled() {
-        let _ = writeln!(
+        report(
             stderr,
-            "gitguard: the audit log location is unavailable; the push decision is unaffected"
+            "gitguard: the audit log location is unavailable; the push decision is unaffected",
         );
     }
 
@@ -350,9 +427,11 @@ fn request_confirmation<W: Write>(
     );
 
     // 图形客户端只能在输出面板里看到这行提示，否则用户不知道卡在哪里。
-    let _ = writeln!(
+    report(
         stderr,
-        "gitguard: waiting for confirmation in the GitGuard desktop app (timeout {timeout:?})"
+        &format!(
+            "gitguard: waiting for confirmation in the GitGuard desktop app (timeout {timeout:?})"
+        ),
     );
 
     let socket_path = match gitguard_ipc::default_socket_path() {
@@ -459,6 +538,152 @@ fn request_confirmation<W: Write>(
             Ok(Outcome::Reject(CliExitCode::Denied))
         }
     }
+}
+
+/// 把单条 ref 更新折算为策略层的改写结论。
+///
+/// 删除远端 ref 单独返回 [`RewriteState::Deletion`]（不丢弃已有提交，但也不是快进），
+/// 由策略层的分支规则与开关档裁决；`gitguard_git::rewrites_remote_history` 把
+/// 「无法判断」也归为 `true`（fail-closed），这里映射为 [`RewriteState::Rewrites`]。
+fn rewrite_state(repo_path: &Path, update: &RefUpdate) -> RewriteState {
+    if update.is_deletion() {
+        RewriteState::Deletion
+    } else if gitguard_git::rewrites_remote_history(repo_path, update) {
+        RewriteState::Rewrites
+    } else {
+        RewriteState::FastForward
+    }
+}
+
+/// 比较目标 remote 与登记快照，得出 [`RemoteState`]。
+///
+/// 未命中登记记录、或登记过但从未同步过快照时，沿用现有契约按 [`RemoteState::Valid`]
+/// 处理（不会因此把高风险改写放过去——那在第 4~5 层仍会被挡），但这一让步必须在
+/// SECURITY 的「已知削弱点」里登记：没同步过快照的仓库不触发 `remote_invalid`。
+/// 只有确实记录了快照时，才比较名称与 URL；读不到或不一致一律 fail-closed。
+fn remote_state(repo: Option<&RepoConfig>, repo_path: &Path, remote_name: &str) -> RemoteState {
+    let snapshot = match repo {
+        Some(repo) if !repo.remotes.is_empty() => &repo.remotes,
+        _ => return RemoteState::Valid,
+    };
+    if remote_name.is_empty() {
+        return RemoteState::Unknown;
+    }
+    match gitguard_git::push_url(repo_path, remote_name) {
+        Ok(Some(url)) => match snapshot.iter().find(|record| record.name == remote_name) {
+            Some(record) if gitguard_config::remote_urls_match(&record.url, &url) => {
+                RemoteState::Valid
+            }
+            Some(_) => RemoteState::UrlChanged,
+            // 推送到一个未登记过快照的 remote：无法用旧记录背书，按失效处理。
+            None => RemoteState::NameMissing,
+        },
+        // Git 读不到该 remote（异常时序）：按无法判断处理。
+        Ok(None) => RemoteState::Unknown,
+        Err(_) => RemoteState::Unknown,
+    }
+}
+
+/// 用待推送提交的 committer email 判定身份。
+fn identity_state(
+    config: &AppConfig,
+    repo_path: &Path,
+    remote_name: &str,
+    updates: &[RefUpdate],
+) -> IdentityState {
+    match gitguard_git::collect_committer_emails(repo_path, remote_name, updates) {
+        Ok(emails) => identity_state_for_emails(config, &emails),
+        // 读不到提交就是「无法判断」，不能猜一个身份上去。
+        Err(_) => IdentityState::Unresolved,
+    }
+}
+
+/// 把已去重的 committer 邮箱列表折算成 [`IdentityState`]（纯逻辑，不读 Git）。
+///
+/// 只有一个**形状合法**的邮箱且能在配置里命中已登记身份 → [`IdentityState::Known`]；
+/// 邮箱形状合法但未登记 → [`IdentityState::Unbound`]；没有任何待推送提交（纯删除）也按
+/// Unbound；邮箱形状非法（不含 `@`、含空白或控制字符等，口径见
+/// [`gitguard_config::is_valid_email`]）、多个不一致的邮箱 →
+/// [`IdentityState::Unresolved`]（fail-closed，不会被后面的开关档放过去）。
+fn identity_state_for_emails(config: &AppConfig, emails: &[String]) -> IdentityState {
+    match emails {
+        [email] => {
+            // 形状校验与登记侧共用同一个入口：非法邮箱不能落到 Unbound，
+            // 否则它既躲过身份禁令（只认 Known）又躲过 identity_unresolved，
+            // 直接回落到仓库开关 / 全局默认被放行。
+            if !gitguard_config::is_valid_email(email) {
+                return IdentityState::Unresolved;
+            }
+            match gitguard_config::find_identity_by_email(config, email) {
+                Some(identity) => IdentityState::Known(identity.identity_id.clone()),
+                None => IdentityState::Unbound,
+            }
+        }
+        [] => IdentityState::Unbound,
+        _ => IdentityState::Unresolved,
+    }
+}
+
+/// 把绑定身份与仓库实际生效的 `user.name` / `user.email` 比一下，只输出一行警告。
+///
+/// 这是**只读诊断**，与策略链完全无关：
+/// - 不改决策、不改退出码、不写任何 Git 配置、不做网络探测；
+/// - 读不到 Git 配置时按「无法判断」提示（`identity_config_unresolved`），
+///   绝不因此把一次本来该确认的推送变成拒绝，也绝不报「正常」；
+/// - 未绑定（既没有显式目标也没有全局默认身份）时什么都不说，避免噪音；
+/// - 输出统一走 [`report`]，因此和审计、其它 stderr 文本共用同一套脱敏与控制字符过滤。
+///
+/// 稳定码只有两个：`identity_config_mismatch`（预期与实际不一致）、
+/// `identity_config_unresolved`（绑定指向的身份已被删除/停用，或读不到 Git 配置）。
+fn report_identity_config_warnings<W: Write>(
+    stderr: &mut W,
+    config: &AppConfig,
+    repo: Option<&RepoConfig>,
+    repo_path: &Path,
+) {
+    let Some(repo) = repo else { return };
+    // 没有生效身份可比时直接返回，省下一次 Git 进程；这一步与
+    // `check_identity_config` 的前两个分支一致（broken / unbound 都不需要读 Git）。
+    let (expected, binding_broken) = gitguard_config::effective_identity(config, repo);
+    if binding_broken {
+        report(
+            stderr,
+            "gitguard: [identity_config_unresolved] this repository is bound to an identity that \
+             was removed or disabled; the desktop app shows the details",
+        );
+        return;
+    }
+    let Some(expected) = expected else {
+        return;
+    };
+    let effective = match gitguard_git::effective_identity(repo_path) {
+        Ok(effective) => effective,
+        Err(_) => {
+            // 原始错误只说「读不到」；具体原因（路径、stderr）不拼进给用户的输出。
+            report(
+                stderr,
+                "gitguard: [identity_config_unresolved] could not read this repository's git \
+                 identity configuration; no conclusion is drawn",
+            );
+            return;
+        }
+    };
+    let actual_name = effective.name.as_deref().unwrap_or_default();
+    let actual_email = effective.email.as_deref().unwrap_or_default();
+    if gitguard_config::check_identity_config(config, repo, Some((actual_name, actual_email)))
+        != IdentityConfigStatus::GitConfigMismatch
+    {
+        return;
+    }
+    let mut message = format!(
+        "gitguard: [identity_config_mismatch] bound identity \"{} <{}>\" does not match this \
+         repository's git config \"{} <{}>\"",
+        expected.name, expected.email, actual_name, actual_email
+    );
+    if effective.env_override {
+        message.push_str("; git identity environment variables are set and may override both");
+    }
+    report(stderr, &message);
 }
 
 /// 把错误类型映射成审计原因码；只用于说明失败原因，不参与判定。
@@ -734,6 +959,35 @@ mod tests {
     }
 
     #[test]
+    fn stderr_notes_reuse_the_audit_redaction_for_urls_and_secrets() {
+        // 含凭据的错误写 stderr 前必须走同一套脱敏，不回显密码。
+        let error = GitGuardError::Internal(
+            "could not reach remote https://user:secretpw@example.com/x.git".into(),
+        );
+        let mut stderr = Vec::new();
+        let code = finish(Err(error), &mut stderr);
+        let text = String::from_utf8(stderr).expect("stderr should be UTF-8");
+        assert_eq!(code, CliExitCode::InternalError.as_i32());
+        assert!(!text.contains("secretpw"), "凭据不得出现在 stderr: {text}");
+        assert!(
+            text.contains("https://***@example.com/x.git"),
+            "URL 应被脱敏: {text}"
+        );
+    }
+
+    #[test]
+    fn stderr_notes_strip_control_and_bidi_characters() {
+        // 错误文本里的 ANSI / bidi 控符写盘前被过滤成空格，不能转义终端。
+        let error = GitGuardError::Internal("boom\u{1b}[31mred\u{202e}".into());
+        let mut stderr = Vec::new();
+        finish(Err(error), &mut stderr);
+        let text = String::from_utf8(stderr).expect("stderr should be UTF-8");
+        assert!(!text.contains('\u{1b}'));
+        assert!(!text.contains('\u{202e}'));
+        assert!(text.contains("[31mred"), "只过滤控符，普通文本保留");
+    }
+
+    #[test]
     fn reads_all_refs_and_rejects_an_invalid_later_line() {
         // 第 1 行合法、第 2 行非法时，不能先处理完第 1 行就返回成功。
         let input = format!("{}\ninvalid\n", ordinary_update().trim_end());
@@ -995,6 +1249,192 @@ mod tests {
         let preview = build_terminal_preview(&root, &args, &updates).expect("preview should build");
         assert!(preview.refs[0].rewrites_history);
         assert!(!preview.refs[1].rewrites_history);
+    }
+
+    #[test]
+    fn illegal_committer_email_fails_closed_instead_of_being_unbound() {
+        let (config, _repo) = config_bound_to("Ada Lovelace", "ada@example.com");
+        let one = |value: &str| vec![value.to_string()];
+
+        // 形状合法且已登记 → Known；形状合法但未登记 → Unbound。
+        assert!(matches!(
+            identity_state_for_emails(&config, &one("ada@example.com")),
+            IdentityState::Known(_)
+        ));
+        assert_eq!(
+            identity_state_for_emails(&config, &one("stranger@example.com")),
+            IdentityState::Unbound
+        );
+
+        // 形状非法：绝不能落到 Unbound，否则仓库开关关闭时会被直接放行。
+        for rejected in [
+            "adaexample.com",
+            "@example.com",
+            "ada@",
+            "ada\u{1}@example.com",
+            "ada b@example.com",
+        ] {
+            assert_eq!(
+                identity_state_for_emails(&config, &one(rejected)),
+                IdentityState::Unresolved,
+                "非法邮箱 {rejected:?} 必须按「无法判断」处理"
+            );
+        }
+
+        // 多个不一致的邮箱同样 fail-closed；纯删除（没有待推送提交）才按 Unbound。
+        assert_eq!(
+            identity_state_for_emails(
+                &config,
+                &[
+                    "ada@example.com".to_string(),
+                    "stranger@example.com".to_string()
+                ]
+            ),
+            IdentityState::Unresolved
+        );
+        assert_eq!(
+            identity_state_for_emails(&config, &[]),
+            IdentityState::Unbound
+        );
+
+        // 反向验证：这条 Unresolved 在「保护已关闭 + 未登记仓库默认放行」下仍要求确认。
+        let updates = [RefUpdate {
+            local_ref: "refs/heads/main".into(),
+            local_oid: OID_A.into(),
+            remote_ref: "refs/heads/main".into(),
+            remote_oid: OID_B.into(),
+        }];
+        let input = PolicyInput {
+            emergency_disabled: false,
+            updates: &updates,
+            rewrites: &[RewriteState::FastForward],
+            repository_record: Some("repo-1"),
+            repository_protection: Some(false),
+            unregistered_default: Decision::Allow,
+            remote: RemoteState::Valid,
+            identity: identity_state_for_emails(&config, &one("adaexample.com")),
+            denied_identity_ids: &[],
+            branch_rules: &[],
+        };
+        let result = evaluate_push(&input).expect("策略应能给出结论");
+        assert_eq!(result.decision, Decision::RequireConfirmation);
+        assert_eq!(result.reason_code, policy_reason::IDENTITY_UNRESOLVED);
+    }
+
+    /// 构造一份「仓库显式绑定到某个提交身份」的配置（只内存里，不落盘）。
+    fn config_bound_to(name: &str, email: &str) -> (AppConfig, RepoConfig) {
+        let mut config = AppConfig::default();
+        let identity_id = Uuid::new_v4().to_string();
+        gitguard_config::add_or_update_identity(
+            &mut config,
+            identity_id.clone(),
+            String::new(),
+            name.to_string(),
+            email.to_string(),
+            1,
+        );
+        let repository_id = Uuid::new_v4().to_string();
+        gitguard_config::add_or_update_repo(
+            &mut config,
+            "/repos/a".into(),
+            repository_id.clone(),
+            true,
+        );
+        gitguard_config::set_repo_binding(
+            &mut config,
+            &repository_id,
+            gitguard_config::BindingMode::Explicit,
+            Some(&identity_id),
+        )
+        .expect("bind");
+        let repo = gitguard_config::find_repo(&config, "/repos/a")
+            .expect("repo")
+            .clone();
+        (config, repo)
+    }
+
+    /// 建一个临时仓库，`user.email` 固定为 gitguard@example.invalid。
+    fn identity_repo(root: &Path) -> PathBuf {
+        let work = root.join("repo");
+        fs::create_dir(&work).expect("create repository directory");
+        git(&work, &["init", "-b", "main"]);
+        git(&work, &["config", "user.name", "GitGuard Test"]);
+        git(&work, &["config", "user.email", "gitguard@example.invalid"]);
+        work
+    }
+
+    #[test]
+    fn identity_config_warning_names_the_mismatch_and_writes_nothing() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let work = identity_repo(temp.path());
+        let (config, repo) = config_bound_to("Ada Lovelace", "ada@example.com");
+
+        let mut stderr = Vec::new();
+        report_identity_config_warnings(&mut stderr, &config, Some(&repo), &work);
+        let text = String::from_utf8(stderr).expect("stderr should be UTF-8");
+        assert!(
+            text.contains("[identity_config_mismatch]"),
+            "绑定身份与 Git 实际不一致时应给出稳定码: {text}"
+        );
+        assert_eq!(text.lines().count(), 1, "只多一行警告: {text}");
+        // 只读诊断：绝不代用户写 Git 配置。
+        let email = String::from_utf8(try_git(&work, &["config", "--local", "user.email"]).stdout)
+            .expect("UTF-8 email");
+        assert_eq!(email.trim(), "gitguard@example.invalid");
+    }
+
+    #[test]
+    fn identity_config_warning_is_silent_when_the_binding_matches() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let work = identity_repo(temp.path());
+        // 邮箱大小写不敏感：归一化后一致就不应该抹黑。
+        let (config, repo) = config_bound_to("GitGuard Test", "GITGUARD@example.invalid");
+
+        let mut stderr = Vec::new();
+        report_identity_config_warnings(&mut stderr, &config, Some(&repo), &work);
+        assert!(
+            String::from_utf8_lossy(&stderr).is_empty(),
+            "一致时不应输出警告"
+        );
+    }
+
+    #[test]
+    fn identity_config_read_failure_warns_unresolved_not_healthy() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let (config, repo) = config_bound_to("Ada Lovelace", "ada@example.com");
+        // 目录不存在：Git 进程根本跑不起来，只能报「无法判断」，绝不报「正常」。
+        // 这里不用「非仓库目录」做失败场景：`git config` 在仓库外仍会读到
+        // global 层并成功返回，那属于“读到了”而不是“读不到”。
+        let missing = temp.path().join("not-created");
+        let mut stderr = Vec::new();
+        report_identity_config_warnings(&mut stderr, &config, Some(&repo), &missing);
+        let text = String::from_utf8(stderr).expect("stderr should be UTF-8");
+        assert!(
+            text.contains("[identity_config_unresolved]"),
+            "读不到时应按无法判断处理: {text}"
+        );
+        assert!(!text.contains("aligned"), "不能把读失败当成正常: {text}");
+    }
+
+    #[test]
+    fn an_unbound_repository_produces_no_identity_warning() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let work = identity_repo(temp.path());
+        let mut config = AppConfig::default();
+        gitguard_config::add_or_update_repo(
+            &mut config,
+            "/repos/a".into(),
+            Uuid::new_v4().to_string(),
+            true,
+        );
+        let repo = config.repositories[0].clone();
+
+        let mut stderr = Vec::new();
+        report_identity_config_warnings(&mut stderr, &config, Some(&repo), &work);
+        assert!(
+            String::from_utf8_lossy(&stderr).is_empty(),
+            "未绑定时不应输出任何警告"
+        );
     }
 
     #[test]

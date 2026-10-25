@@ -28,6 +28,15 @@ const BACKUP_SUFFIX: &str = ".gitguard-backup";
 /// 写入脚本第二行的标识。健康检查靠它判断「这个 Hook 由 GitGuard 管理」。
 const HOOK_MARKER: &str = "# GitGuard pre-push hook - do not edit manually";
 
+/// 脚本版本标记的行首前缀；后面紧跟 [`HOOK_VERSION`] 数字。
+///
+/// 结构或安全语义每次变化都要 `+1`，让健康检查能识别「旧版 GitGuard 安装的 Hook」
+/// 并提示升级；只改文案不改行为时不要动它，避免无谓地把 Healthy 判成 Outdated。
+const HOOK_VERSION_PREFIX: &str = "# GitGuard hook-version:";
+
+/// 当前 GitGuard 生成的 Hook 脚本版本。
+const HOOK_VERSION: u32 = 1;
+
 /// 脚本传给 CLI 的仓库 id 参数。
 ///
 /// CLI 靠它把「当前仓库的 Hook」与「配置里的登记记录」对应起来：即使仓库目录被
@@ -128,7 +137,8 @@ pub fn install_hook(repo_path: &Path, gitguard_binary: &Path, repository_id: &st
 ///
 /// - 备份存在：把备份还原成 `pre-push`，用户原本的 Hook 继续生效；
 /// - 没有备份：删除 GitGuard 写入的 Hook 文件；
-/// - Hook 已不是 GitGuard 管理的（被其它工具替换）：不做任何删除，返回错误；
+/// - Hook 已不是可校验的 GitGuard 脚本（被其它工具替换，或保留标记却删改了调用行）：
+///   不做任何删除，返回错误；
 /// - Hook 与备份都不存在：视为已经卸载，直接成功。
 pub fn uninstall_hook(repo_path: &Path) -> Result<()> {
     let paths = hook_paths(repo_path)?;
@@ -143,7 +153,7 @@ pub fn uninstall_hook(repo_path: &Path) -> Result<()> {
             }
             Ok(())
         }
-        Some(content) if is_gitguard_hook(&content) => {
+        Some(content) if is_verifiable_gitguard_hook(&content) => {
             if backup_exists {
                 fs::remove_file(&paths.hook).map_err(|error| {
                     GitGuardError::Io(format!(
@@ -173,9 +183,11 @@ pub fn uninstall_hook(repo_path: &Path) -> Result<()> {
 /// 这里只读文件、不改动任何内容。无法解析 Hook 目录或读取失败时返回
 /// [`HookStatus::Unknown`]，绝不猜测成「健康」。
 ///
-/// 判定依据是脚本里的 [`HOOK_MARKER`]：
+/// 判定依据是脚本里的 [`HOOK_MARKER`]、版本行与调用行：
 /// - 文件不存在 → [`HookStatus::Missing`]；
-/// - 含标记 → [`HookStatus::Healthy`]（用户手工追加的行不会改变结论）；
+/// - 含标记但调用行被删改 → [`HookStatus::Modified`]（篡改）；
+/// - 含标记与合法调用、但缺少版本行或版本落后 → [`HookStatus::Outdated`]（需升级）；
+/// - 含标记、合法调用且版本不小于当前 → [`HookStatus::Healthy`]（用户手工追加的行不改变结论）；
 /// - 不含标记且存在备份 → [`HookStatus::Modified`]；
 /// - 不含标记且没有备份 → [`HookStatus::Conflict`]（用户的其它 Hook 占着位置）。
 pub fn check_hook_health(repo_path: &Path) -> HookStatus {
@@ -184,7 +196,18 @@ pub fn check_hook_health(repo_path: &Path) -> HookStatus {
     };
 
     match read_existing_hook(&paths.hook) {
-        Ok(Some(content)) if is_gitguard_hook(&content) => HookStatus::Healthy,
+        Ok(Some(content)) if is_gitguard_hook(&content) => {
+            if !is_verifiable_gitguard_hook(&content) {
+                // 有标记却没有合法的 GitGuard 调用行：内容级校验失败，视为被篡改。
+                HookStatus::Modified
+            } else {
+                match gitguard_hook_version(&content) {
+                    Some(version) if version >= HOOK_VERSION => HookStatus::Healthy,
+                    // 旧版脚本（无版本行或版本落后）：保持归属识别，但提示需要升级。
+                    _ => HookStatus::Outdated,
+                }
+            }
+        }
         Ok(Some(_)) if paths.backup.exists() => HookStatus::Modified,
         Ok(Some(_)) => HookStatus::Conflict,
         Ok(None) => HookStatus::Missing,
@@ -207,9 +230,31 @@ fn read_existing_hook(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// 判断脚本是否由 GitGuard 写入：只认整行标记，避免用户注释里恰好包含同样文字。
+/// 判断脚本是否归 GitGuard：只认整行标记，避免用户注释里恰好包含同样文字。
+///
+/// 这是「归属」判断（宽松）：用于安装时决定要不要把已有脚本当外来 Hook 备份——
+/// 只要标记在，就是我们自己写的，不能当成用户的 Hook 再备份一份。
 fn is_gitguard_hook(content: &str) -> bool {
     content.lines().any(|line| line.trim() == HOOK_MARKER)
+}
+
+/// 内容级校验：脚本既有整行标记，又真的调用了 GitGuard 的 `pre-push` 入口。
+///
+/// 用于健康检查与卸载（严格）：若有人保留标记行却把调用行删改（篡改），
+/// 不能继续当成「健康」，也不能当成「GitGuard 自己的文件」随意删除。
+fn is_verifiable_gitguard_hook(content: &str) -> bool {
+    is_gitguard_hook(content)
+        && content
+            .lines()
+            .any(|line| line.contains("hook pre-push") && line.contains(REPOSITORY_ID_ARG))
+}
+
+/// 读取脚本里的 GitGuard 版本标记；缺少标记行或数字非法时返回 `None`（视为旧版）。
+fn gitguard_hook_version(content: &str) -> Option<u32> {
+    content.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix(HOOK_VERSION_PREFIX)?;
+        rest.trim().parse::<u32>().ok()
+    })
 }
 
 /// 生成 Hook 脚本。
@@ -225,12 +270,12 @@ fn is_gitguard_hook(content: &str) -> bool {
 fn build_script(binary: &str, repository_id: &str, backup: Option<&Path>) -> Result<String> {
     match backup {
         None => Ok(format!(
-            "#!/bin/sh\n{HOOK_MARKER}\nexec {binary} hook pre-push {REPOSITORY_ID_ARG} '{repository_id}' \"$@\"\n"
+            "#!/bin/sh\n{HOOK_MARKER}\n{HOOK_VERSION_PREFIX} {HOOK_VERSION}\nexec {binary} hook pre-push {REPOSITORY_ID_ARG} '{repository_id}' \"$@\"\n"
         )),
         Some(backup) => {
             let backup = shell_quote(backup)?;
             Ok(format!(
-                "#!/bin/sh\n{HOOK_MARKER}\n\
+                "#!/bin/sh\n{HOOK_MARKER}\n{HOOK_VERSION_PREFIX} {HOOK_VERSION}\n\
                  {binary} hook pre-push {REPOSITORY_ID_ARG} '{repository_id}' \"$@\" || exit $?\n\
                  exec {backup} \"$@\"\n"
             ))
@@ -631,6 +676,93 @@ mod tests {
         // 非 Git 仓库无法解析 Hook 目录：只能是 Unknown。
         let temp = tempfile::tempdir().expect("create temporary directory");
         assert_eq!(check_hook_health(temp.path()), HookStatus::Unknown);
+    }
+
+    /// 旧版（无版本行）但合法的 GitGuard 脚本：含标记与 CLI 调用行。
+    fn legacy_gitguard_hook() -> String {
+        format!(
+            "#!/bin/sh\n{HOOK_MARKER}\nexec '{}' hook pre-push {REPOSITORY_ID_ARG} '{}' \"$@\"\n",
+            sample_binary().display(),
+            sample_repository_id()
+        )
+    }
+
+    #[test]
+    fn install_writes_the_current_version_marker() {
+        let repo = TestRepo::new();
+        install_hook(&repo.root, &sample_binary(), sample_repository_id()).expect("install hook");
+
+        let script = fs::read_to_string(repo.paths().hook).expect("read hook");
+        assert!(
+            script.contains(&format!("{HOOK_VERSION_PREFIX} {HOOK_VERSION}")),
+            "新装的 Hook 必须带当前版本标记，否则日后无法判断是否需要升级"
+        );
+        assert_eq!(check_hook_health(&repo.root), HookStatus::Healthy);
+    }
+
+    #[test]
+    fn health_flags_legacy_hook_without_version_marker_as_outdated() {
+        let repo = TestRepo::new();
+        repo.write_foreign_hook(&legacy_gitguard_hook());
+        assert_eq!(check_hook_health(&repo.root), HookStatus::Outdated);
+    }
+
+    #[test]
+    fn health_flags_older_version_as_outdated() {
+        let repo = TestRepo::new();
+        let older = format!("{HOOK_VERSION_PREFIX} {}", HOOK_VERSION - 1);
+        repo.write_foreign_hook(&format!(
+            "#!/bin/sh\n{HOOK_MARKER}\n{older}\nexec '{}' hook pre-push {REPOSITORY_ID_ARG} '{}' \"$@\"\n",
+            sample_binary().display(),
+            sample_repository_id()
+        ));
+        assert_eq!(check_hook_health(&repo.root), HookStatus::Outdated);
+    }
+
+    #[test]
+    fn health_flags_marker_with_gutted_cli_call_as_modified() {
+        // 安全关键：保留标记行却删掉 CLI 调用（放行任意推送的篡改），不得再判 Healthy。
+        let repo = TestRepo::new();
+        repo.write_foreign_hook(&format!(
+            "#!/bin/sh\n{HOOK_MARKER}\n{HOOK_VERSION_PREFIX} {HOOK_VERSION}\nexit 0\n"
+        ));
+        assert_eq!(check_hook_health(&repo.root), HookStatus::Modified);
+    }
+
+    #[test]
+    fn reinstall_upgrades_a_legacy_hook_in_place_without_backup() {
+        let repo = TestRepo::new();
+        repo.write_foreign_hook(&legacy_gitguard_hook());
+        assert_eq!(check_hook_health(&repo.root), HookStatus::Outdated);
+
+        install_hook(&repo.root, &sample_binary(), sample_repository_id()).expect("upgrade hook");
+
+        let paths = repo.paths();
+        let script = fs::read_to_string(&paths.hook).expect("read hook");
+        assert!(script.contains(&format!("{HOOK_VERSION_PREFIX} {HOOK_VERSION}")));
+        assert_eq!(check_hook_health(&repo.root), HookStatus::Healthy);
+        assert!(
+            !paths.backup.exists(),
+            "GitGuard 自己的旧版脚本不能被当成外来 Hook 备份"
+        );
+    }
+
+    #[test]
+    fn uninstall_refuses_a_marker_only_hook_whose_cli_call_was_removed() {
+        // 内容级校验：只剩标记、调用被剔的脚本不得被当成 GitGuard 文件随意删除。
+        let repo = TestRepo::new();
+        let tampered = format!("#!/bin/sh\n{HOOK_MARKER}\nexit 0\n");
+        repo.write_foreign_hook(&tampered);
+
+        assert!(matches!(
+            uninstall_hook(&repo.root),
+            Err(GitGuardError::InvalidInput(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(repo.paths().hook).expect("read hook"),
+            tampered,
+            "被篡改的脚本必须原样保留，交由用户处理"
+        );
     }
 
     #[test]

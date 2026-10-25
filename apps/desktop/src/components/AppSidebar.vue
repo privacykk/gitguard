@@ -181,8 +181,9 @@ function handleSelect(index: string): void {
             class="flex min-w-0 flex-1 items-center justify-between gap-2"
           >
             <span>{{ t("nav.settings") }}</span>
+            <!-- 行高必须显式收回：菜单项的 line-height 会被继承，把 kbd 撑成高方块。 -->
             <kbd
-              class="rounded border border-line bg-canvas px-1.5 py-px font-sans text-micro text-ink-subtle"
+              class="shrink-0 rounded border border-line bg-canvas px-1.5 py-0.5 font-sans text-micro leading-none text-ink-subtle"
             >{{ shortcut }}</kbd>
           </span>
         </el-menu-item>

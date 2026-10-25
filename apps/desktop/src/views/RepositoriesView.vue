@@ -203,7 +203,7 @@ function requestToggle(repositoryId: string, enabled: boolean): void {
             </span>
           </div>
 
-          <p class="m-0 rounded-lg bg-canvas px-3 py-2 text-caption leading-relaxed text-ink-muted">
+          <p class="m-0 rounded-lg border border-line-soft bg-canvas/60 px-3 py-2.5 text-caption leading-relaxed text-ink-muted">
             {{ t("repositories.note") }}
           </p>
         </form>

@@ -91,12 +91,12 @@ function sourceRefLabel(reference: RefPreview): string {
       <li
         v-for="reference in confirmation.refs"
         :key="`${reference.localRef}->${reference.remoteRef}`"
-        class="rounded-lg border border-line-soft bg-canvas/60 p-4"
+        class="rounded-lg border border-line-soft border-l-4 border-l-brand-200 bg-canvas/60 p-4"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="m-0 flex flex-wrap items-center gap-2 font-mono text-meta">
             <span class="text-ink-subtle">{{ t("push.sourceRef") }}</span>
-            <span class="rounded bg-surface px-1.5 py-0.5 text-ink">{{ sourceRefLabel(reference) }}</span>
+            <span class="rounded bg-surface px-1.5 py-0.5 text-ink shadow-sm">{{ sourceRefLabel(reference) }}</span>
             <el-icon
               class="text-ink-subtle"
               aria-hidden="true"
@@ -104,7 +104,7 @@ function sourceRefLabel(reference: RefPreview): string {
               <Right />
             </el-icon>
             <span class="text-ink-subtle">{{ t("push.targetRef") }}</span>
-            <span class="rounded bg-surface px-1.5 py-0.5 text-ink">{{ reference.remoteRef }}</span>
+            <span class="rounded bg-surface px-1.5 py-0.5 text-ink shadow-sm">{{ reference.remoteRef }}</span>
           </p>
           <el-tag
             :type="KIND_TAG_TYPES[reference.kind]"
@@ -157,7 +157,7 @@ function sourceRefLabel(reference: RefPreview): string {
 
     <form
       data-confirm-form
-      class="grid gap-3 border-t border-line-soft pt-4"
+      class="grid gap-3 rounded-lg border border-line-soft bg-canvas/40 p-4"
       @submit.prevent="canConfirm && emit('confirm')"
     >
       <label

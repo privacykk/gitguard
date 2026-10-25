@@ -282,7 +282,13 @@ onMounted(load);
           v-for="(event, index) in events"
           :key="`${event.timestampEpochSecs}-${index}`"
           data-audit-event
-          class="rounded-lg border border-line bg-canvas/40 p-3"
+          :class="[
+            'rounded-lg border border-line-soft border-l-4 bg-canvas/40 p-3',
+            toAuditResultTone(event.result) === 'success' ? 'border-l-success-100'
+            : toAuditResultTone(event.result) === 'danger' ? 'border-l-danger-100'
+              : toAuditResultTone(event.result) === 'warning' ? 'border-l-warning-100'
+                : 'border-l-line',
+          ]"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -385,7 +391,11 @@ onMounted(load);
           v-for="(event, index) in identityEvents"
           :key="`identity-${event.timestampEpochSecs}-${index}`"
           data-audit-identity-event
-          class="rounded-lg border border-line bg-canvas/40 p-3"
+          :class="[
+            'rounded-lg border border-line-soft border-l-4 bg-canvas/40 p-3',
+            event.resultCode === 'ok' ? 'border-l-success-100'
+            : 'border-l-warning-100',
+          ]"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 flex-wrap items-center gap-2">

@@ -4,21 +4,24 @@
  *
  * 用于「当前没有待确认推送」「还没有登记仓库」这类需要解释边界的场景，
  * 因此保留标题与正文两行，而不是只用一句 description。
+ * 图标放在柔和的圆形背景里，让空状态更友好。
  */
 defineProps<{ title: string; description?: string }>();
 </script>
 
 <template>
   <div
-    class="grid place-items-center gap-2 rounded-lg border border-dashed border-line bg-canvas/50 px-4 py-8 text-center"
+    class="grid place-items-center gap-3 rounded-lg border border-dashed border-line bg-canvas/50 px-4 py-10 text-center"
   >
-    <el-icon
+    <div
       v-if="$slots.icon"
-      class="text-xl text-ink-subtle"
+      class="grid size-12 place-items-center rounded-full bg-brand-50 text-brand-600"
       aria-hidden="true"
     >
-      <slot name="icon" />
-    </el-icon>
+      <el-icon class="text-xl">
+        <slot name="icon" />
+      </el-icon>
+    </div>
     <p class="m-0 text-sm font-medium text-ink">
       {{ title }}
     </p>

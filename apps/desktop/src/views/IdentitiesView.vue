@@ -210,90 +210,92 @@ function statusTone(identity: Identity): StatusTone {
       <SurfaceCard :title="t('identities.listTitle')">
         <ul
           v-if="identities.length > 0"
-          class="m-0 list-none p-0"
+          class="m-0 grid list-none gap-2 p-0"
         >
           <li
             v-for="identity in identities"
             :key="identity.identityId"
-            class="flex flex-wrap items-center justify-between gap-3 border-b border-line py-3 last:border-b-0"
+            class="grid gap-2 rounded-lg border border-line-soft bg-canvas/40 p-3"
             data-identity-row
           >
-            <div class="min-w-0">
-              <p class="m-0 flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
-                {{ identityTitle(identity) }}
-                <StatusTag
-                  :label="statusLabel(identity)"
-                  :tone="statusTone(identity)"
-                  data-identity-status
-                />
-                <StatusTag
-                  v-if="identity.isDefault"
-                  :label="t('identities.defaultTag')"
-                  tone="info"
-                  data-identity-default-tag
-                />
-                <el-tag
-                  :type="identity.denied ? 'danger' : 'success'"
-                  size="small"
-                  effect="plain"
-                  round
-                  disable-transitions
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="min-w-0">
+                <p class="m-0 flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
+                  {{ identityTitle(identity) }}
+                  <StatusTag
+                    :label="statusLabel(identity)"
+                    :tone="statusTone(identity)"
+                    data-identity-status
+                  />
+                  <StatusTag
+                    v-if="identity.isDefault"
+                    :label="t('identities.defaultTag')"
+                    tone="info"
+                    data-identity-default-tag
+                  />
+                  <el-tag
+                    :type="identity.denied ? 'danger' : 'success'"
+                    size="small"
+                    effect="plain"
+                    round
+                    disable-transitions
+                  >
+                    {{ identity.denied ? t("identities.deniedTag") : t("identities.allowedTag") }}
+                  </el-tag>
+                </p>
+                <p class="mt-1 text-caption text-ink-muted">
+                  {{ identity.name }} &lt;{{ identity.email }}&gt;
+                </p>
+                <p
+                  class="mt-0.5 text-caption text-ink-subtle"
+                  data-identity-references
                 >
-                  {{ identity.denied ? t("identities.deniedTag") : t("identities.allowedTag") }}
-                </el-tag>
-              </p>
-              <p class="mt-0.5 text-caption text-ink-muted">
-                {{ identity.name }} &lt;{{ identity.email }}&gt;
-              </p>
-              <p
-                class="mt-0.5 text-caption text-ink-subtle"
-                data-identity-references
-              >
-                {{
-                  identity.referencedRepoCount > 0
-                    ? t("identities.referencedCount", { count: identity.referencedRepoCount })
-                    : t("identities.unreferenced")
-                }}
-              </p>
-            </div>
-            <div class="flex shrink-0 flex-wrap items-center gap-2">
-              <el-button
-                size="small"
-                :disabled="busy"
-                data-identity-edit
-                @click="startEdit(identity)"
-              >
-                {{ t("identities.editButton") }}
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="busy"
-                data-identity-default
-                @click="requestDefault(identity)"
-              >
-                {{ identity.isDefault ? t("identities.unsetDefaultButton") : t("identities.setDefaultButton") }}
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="busy"
-                data-identity-toggle-status
-                @click="requestStatus(identity)"
-              >
-                {{ identity.status === "active" ? t("identities.disableButton") : t("identities.enableButton") }}
-              </el-button>
-              <el-button
-                size="small"
-                type="danger"
-                plain
-                :disabled="busy"
-                data-identity-remove
-                @click="requestRemove(identity)"
-              >
-                {{ t("identities.deleteButton") }}
-              </el-button>
+                  {{
+                    identity.referencedRepoCount > 0
+                      ? t("identities.referencedCount", { count: identity.referencedRepoCount })
+                      : t("identities.unreferenced")
+                  }}
+                </p>
+              </div>
+              <div class="flex shrink-0 flex-wrap items-center gap-2">
+                <el-button
+                  size="small"
+                  :disabled="busy"
+                  data-identity-edit
+                  @click="startEdit(identity)"
+                >
+                  {{ t("identities.editButton") }}
+                </el-button>
+                <el-button
+                  size="small"
+                  :disabled="busy"
+                  data-identity-default
+                  @click="requestDefault(identity)"
+                >
+                  {{ identity.isDefault ? t("identities.unsetDefaultButton") : t("identities.setDefaultButton") }}
+                </el-button>
+                <el-button
+                  size="small"
+                  :disabled="busy"
+                  data-identity-toggle-status
+                  @click="requestStatus(identity)"
+                >
+                  {{ identity.status === "active" ? t("identities.disableButton") : t("identities.enableButton") }}
+                </el-button>
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  :disabled="busy"
+                  data-identity-remove
+                  @click="requestRemove(identity)"
+                >
+                  {{ t("identities.deleteButton") }}
+                </el-button>
+              </div>
             </div>
             <SettingRow
-              class="w-full"
+              class="border-t border-line-soft pt-2"
               :label="t('identities.denyLabel')"
             >
               <el-switch

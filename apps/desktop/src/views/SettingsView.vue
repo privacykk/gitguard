@@ -144,12 +144,12 @@ function submitTimeout(): void {
         <div class="grid gap-2">
           <SettingRow :label="t('settings.shortcutSettings')">
             <kbd
-              class="rounded border border-line bg-canvas px-2 py-0.5 font-mono text-caption text-ink-muted"
+              class="rounded-md border border-line bg-canvas px-2.5 py-1 font-mono text-caption text-ink-muted shadow-sm"
             >{{ shortcut }}</kbd>
           </SettingRow>
           <SettingRow :label="t('settings.shortcutClose')">
             <kbd
-              class="rounded border border-line bg-canvas px-2 py-0.5 font-mono text-caption text-ink-muted"
+              class="rounded-md border border-line bg-canvas px-2.5 py-1 font-mono text-caption text-ink-muted shadow-sm"
             >Esc</kbd>
           </SettingRow>
         </div>
@@ -175,7 +175,11 @@ function submitTimeout(): void {
         >—</code>
       </SurfaceCard>
 
-      <SurfaceCard :title="t('settings.aboutTitle')">
+      <SurfaceCard
+        :title="t('settings.aboutTitle')"
+        tone="brand"
+        roomy
+      >
         <p class="m-0 flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
           {{ t("app.title") }}
           <el-tag

@@ -77,7 +77,7 @@ function handleSelect(index: string): void {
     >
       <div class="flex min-w-0 items-center gap-2.5">
         <span
-          class="grid size-8 shrink-0 place-items-center rounded-[0.625rem] bg-brand-600 text-sm font-bold text-white"
+          class="grid size-9 shrink-0 place-items-center rounded-[0.625rem] bg-gradient-to-br from-brand-500 to-brand-700 text-sm font-bold text-white shadow-sm"
           aria-hidden="true"
         >
           G
@@ -212,6 +212,7 @@ function handleSelect(index: string): void {
   border-radius: 0.5rem;
   color: var(--color-ink);
   font-size: 0.875rem;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .sidebar-menu :deep(.el-menu-item:hover) {

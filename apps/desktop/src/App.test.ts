@@ -1270,4 +1270,34 @@ describe("App", () => {
       denied: true,
     });
   });
+
+  it("reinstalls broken hooks directly from the dashboard", async () => {
+    // 总览页 Hook 有问题时，用户应能直接在首页重新安装，不必跳到仓库管理。
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "get_settings"
+        ? Promise.resolve({
+            ...SETTINGS,
+            repositories: [{ ...REPOSITORY, hookStatus: "Outdated" }],
+          })
+        : defaultInvoke(command),
+    );
+
+    const app = mountApp();
+    await flushPromises();
+
+    // 总览页应显示重新安装按钮。
+    const button = app.get("[data-reinstall-hooks]");
+    expect(button.text()).toContain(
+      i18n.global.t("dashboard.hooksAction"),
+    );
+
+    await button.trigger("click");
+    await flushPromises();
+
+    // 点击后应直接调用 add_repository 重新安装 Hook，不需要跳页。
+    expect(mocks.invoke).toHaveBeenCalledWith("add_repository", {
+      path: REPOSITORY.canonicalPath,
+      enabled: REPOSITORY.pushConfirmationEnabled,
+    });
+  });
 });

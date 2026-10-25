@@ -629,6 +629,7 @@ async function handleSyncRemotes(repositoryId: string): Promise<void> {
             :pending="pending"
             :desktop-available="desktopAvailable"
             @navigate="navigate"
+            @reinstall="handleAddRepository"
           />
           <IdentitiesView
             v-else-if="view === 'identities'"

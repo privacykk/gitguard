@@ -4,6 +4,7 @@
  *
  * `tone="planned"` 用于路线图里的未实现能力：虚线边框 + 「规划中」标签，
  * 让界面自己说清楚「这只是计划」，不靠文案补充说明。
+ * `tone="brand"` 用品牌色背景突出关键说明卡。
  */
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -38,9 +39,10 @@ const toneClasses = computed(() => {
 <template>
   <section
     :class="[
-      'flex min-w-0 flex-col rounded-card border p-5',
+      'flex min-w-0 flex-col rounded-card border p-5 transition-shadow duration-200',
       toneClasses,
       roomy ? 'gap-4' : 'gap-3',
+      tone === 'plain' ? 'hover:shadow-card-hover' : '',
     ]"
   >
     <header

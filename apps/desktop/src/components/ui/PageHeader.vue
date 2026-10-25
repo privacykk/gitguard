@@ -9,7 +9,7 @@ defineProps<{ titleId: string; title: string; subtitle?: string }>();
 </script>
 
 <template>
-  <header class="mb-6 flex flex-wrap items-start justify-between gap-4">
+  <header class="mb-6 flex flex-wrap items-start justify-between gap-4 border-b border-line-soft pb-5">
     <div class="min-w-0">
       <h1
         :id="titleId"

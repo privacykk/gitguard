@@ -113,6 +113,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - 原因码是机器可读契约：只出现在 CLI 拒绝时的 `stderr` 一行（`push blocked by policy (<code>)`）与单测断言里，不写进审计、不返回给前端；文案可以改，这些字符串不能漂。改动必须同步本节、`README.md` 与 `gitguard-policy` 的测试。
 - `repository_protected` 故意不用 `confirmation_required`：后者属于审计命名空间（`gitguard_audit::reason`），两套码同值会让排障时无法判断来源。
 - 删除远端 ref（`RewriteState::Deletion`）不属于第 5 层的「高风险改写」——那一层比的是丢弃已有提交；删除仍受第 3 层禁止规则与第 6~8 层的分支规则、开关裁决，保护开启时照样要求确认。`RewriteState::Unknown` 与任何未被显式列出的状态都按 fail-closed 处理，绝不构成放行理由。
+- 第 5 层的 remote 判定以**本次真实推送目的地**为准：除 `git remote get-url --push`（`insteadOf` 已在其中解析）之外，还要把 Hook 收到的 `<remote-url>` 与登记快照比较。同一个 remote 可以配置多个 `pushurl`，Git 会为每个地址各跑一次 Hook，而 `get-url --push` 只回读第一个地址；第二个及之后的地址因此按「地址已变化」强制确认，不会被第一个地址的匹配顺带放行。
 - 分支规则的 glob 按 Unicode 字符匹配（不是按字节）：`?` 恰好匹配一个字符，`*` 不跨 `/`，`**` 可以跨 `/`；一条模式最多 64 个通配符（`*` 与 `?` 各计 1），超限在写入与加载两侧都拒绝。匹配用带备忘的 DP（O(模式长度 × 文本长度)），畸形模式不会让 Hook 挂死。改动匹配语义必须同步本节与该 crate 的单测。
 - 配置文件在**加载时**做与写入侧相同的形状校验（超时 `1..=3600`、分支模式、remote 快照、身份字段），手工编辑出的非法配置直接报错（错误里带字段路径），不会带着非法值进入策略层。
 - 审计的追加与保留清理在同一进程内互斥（进程内互斥量，未引入跨进程文件锁）；跨进程并发仍有丢行窗口，见 `docs/SECURITY.md` 的已知削弱点。
@@ -166,6 +167,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - `request_id` 是取出凭据：取出后立即消费，重复确认或 ID 不匹配返回 `no_pending_request`。
 - 若 Hook 已超时离开（响应通道关闭），桌面端的确认回执无处可达；由于桌面端不再执行 Git 命令，此时不会出现「界面显示超时但远端已被更新」。
 - 超时只清理仍匹配当前 `request_id` 的请求，不会误删更新的请求。
+- 桌面端的确认截止时间用墙钟（`SystemTime`）记录：单调时钟在系统休眠期间不前进，只有墙钟才能让休眠时间计入确认预算；唤醒时已经过期的请求按超时拒绝。墙钟回拨导致 `duration_since` 失败时按 0 处理（同样拒绝，fail-closed）。
 - 确认只对本次请求的 ref 集合有效，不产生任何可复用的授权。
 - 多仓库并发推送：IPC 服务端每连接独立线程，请求在传输层互不串扰，各自等待确认并重新校验自己的 ref；桌面端同时只保留一个待确认请求，后到的请求把旧请求按 `Cancelled` 结束（对应推送退出码 1）。服务端崩溃或连接中断时 CLI 以退出码 7 拒绝；待确认请求只存在于内存，重启后残留请求无法被确认，同样不会误放行（集成测试 `concurrent_pushes_from_two_repositories_are_isolated`、`desktop_crash_mid_request_exits_with_an_ipc_error`）。
 

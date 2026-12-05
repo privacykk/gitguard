@@ -444,8 +444,8 @@ UNF 全部                       多数依赖 M8 或设计裁定，见 §5 依�
 
 | ID | 模块 | 事项 | 当前状态（代码证据） | 依赖 | 最小验证方式 |
 |---|---|---|---|---|---|
-| UNF-01 | gitguard-git / cli | 同一 remote 配置多个 `pushurl` 的推送行为验证 | 未验证：集成测试仅覆盖单 pushurl 分离（`separate_pushurl_is_...`），`git remote get-url --push` 只回读单值；SECURITY:47 列为未验证 | 无 | 新增集成测试：多 pushurl 仓库推送，断言快照比对对象与判定结果 |
-| UNF-02 | desktop / ipc | 系统休眠后的请求回收 | 未验证：无 sleep/suspend 测试；SECURITY:55 列明 | 无 | 人工/脚本化验收：pending 请求中休眠唤醒，断言超时回收且不误放行 |
+| UNF-01 | gitguard-git / cli | 同一 remote 配置多个 `pushurl` 的推送行为验证 | **已验证并修复**（§9.1）：Git 对每个 pushurl 各跑一次 Hook，`get-url --push` 只回读第一个；`remote_state` 现在同时比较 Hook 收到的 URL，其余地址按 `remote_invalid` 强制确认 | 无 | `cargo test -p gitguard-cli`、`cargo test -p gitguard-cli --test git_hook` |
+| UNF-02 | desktop / ipc | 系统休眠后的请求回收 | **部分完成**（§9.2）：截止时间改用墙钟 `SystemTime`，休眠计入预算、回拨按过期处理；真实休眠 / 唤醒仍待人工验收 | 无 | 人工验收：pending 请求中休眠唤醒，断言超时回收且不误放行 |
 
 ### UNF-B 平台（M8，未开始）
 
@@ -666,3 +666,33 @@ pnpm lint / type-check / test:frontend / build                         全部 EX
 - `crates/gitguard-cli/tests/git_hook.rs`（1626 行）是**唯一**仍超千行的文件：真实 `git push` 集成测试，共用一套临时仓库夹具；拆分需要先抽 `tests/common/`，建议单独立项。
 - `apps/desktop/src/App.vue`（741）、`views/PoliciesView.vue`（585）/`DashboardView.vue`（558）/`IdentitiesView.vue`（528）、`i18n/messages/*.ts`（约 530）保持现状：它们的大头是模板与文案，继续拆会把单个页面的结构切碎，收益低于「从模板抽子组件」带来的 DOM 与测试风险；如要做，应作为 UI 重构单独立项并逐页目检。
 - §2–§5 里的行号定位基于基线 commit `27c3981` 的原始文件；拆分后行号已变化，按模块名 + 符号名检索即可。
+
+
+---
+
+## 9. M7 残余验证与确认截止时间（2026-12-05）
+
+### 9.1 UNF-01 多 `pushurl`：已验证并修复
+
+- **事实**：同一个 remote 配多个 `pushurl` 时，`git push` 会对每个地址各跑一次 `pre-push`，Hook 收到的是对应地址；`git remote get-url --push` 只回读第一个。
+- **修复前**：`remote_state` 只比较配置侧回读的第一个地址，第二个目的地不在快照里也能跟着仓库开关被放行（`repository_disabled`），与 SECURITY「按真实推送地址判定」不符。
+- **改动**：`gitguard-cli::policy_input::remote_state` 增加 `hook_remote_url` 参数，与快照不一致时返回 `UrlChanged` → `remote_invalid`；旧 Hook 不传 URL 时行为不变。
+- **测试**：`a_second_pushurl_is_not_covered_by_the_snapshot`（单元，含旧 Hook / 空串回退）、`multiple_pushurls_confirm_every_destination`（确认请求只针对不在快照里的地址）、`a_pushurl_outside_the_snapshot_is_rejected_without_touching_any_remote`（桌面端不可用时两个远端都没有 ref）。
+
+### 9.2 UNF-02 系统休眠：行为改进，真实休眠仍待人工验收
+
+- **事实**：`Instant`（macOS `mach_absolute_time`、Linux `CLOCK_MONOTONIC`）在系统休眠期间不前进，原来的截止时间会让待确认请求在唤醒后保留完整剩余预算。
+- **改动**：`PendingPush.deadline` 与 `remaining_timeout_seconds` 改用墙钟 `SystemTime`；墙钟回拨导致 `duration_since` 失败时按 0 处理（拒绝，fail-closed）。`ipc.rs` 的等待与 `confirm_push` 的过期判断共用 `remaining_until`。
+- **测试**：`cargo test -p gitguard-desktop`（过期确认被拒、预算扣减、预览超预算后不可确认等 42 例）。
+- **残余**：真实休眠 / 唤醒无法在本环境执行，已在 SECURITY「明确不属于当前保证」写明。
+
+### 9.3 验证（真实退出码，未接管道）
+
+```text
+cargo fmt --all -- --check                                              EXIT 0
+cargo clippy --workspace --all-targets --all-features -- -D warnings    EXIT 0
+cargo test --workspace                                                   EXIT 0（293 用例 / 21 个测试目标）
+pnpm lint                                                               EXIT 0
+pnpm type-check                                                         EXIT 0
+pnpm test:frontend                                                      EXIT 0（15 文件 / 108 用例）
+```

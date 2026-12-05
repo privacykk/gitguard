@@ -357,7 +357,11 @@ impl GitFixture {
             .args(args)
             .current_dir(&self.work)
             .env("HOME", home)
-            .env("XDG_CONFIG_HOME", home.join(".config"));
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            // CLI 会派生 git 子进程，隔离变量必须随它一起继承（AGENTS.md §7）。
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0");
         for (key, value) in envs {
             command.env(key, value);
         }
@@ -1241,8 +1245,11 @@ fn shallow_clone_fast_forward_push_is_previewable_and_confirmable() {
 
 #[test]
 fn desktop_error_decision_blocks_push_and_preserves_remote_ref() {
-    // M7 时序：预览列不出提交（例如浅克隆缺历史、对象丢失）时，真实桌面端回 `Error`；
-    // CLI 必须按拒绝处理（退出 1），远端 ref 保持原样。
+    // BUG-26 时序：预览列不出提交（例如浅克隆缺历史、对象丢失）时，真实桌面端回 `Error`；
+    // CLI 必须按拒绝处理，远端 ref 保持原样。退出码固定为 6——与终端通道
+    // 「列不出提交」的映射一致（终端侧由 lib.rs 的
+    // `commit_list_failure_maps_to_the_documented_internal_exit_code` 覆盖），
+    // 见 `docs/ARCHITECTURE.md` 的「错误边界」。
     let fixture = GitFixture::new();
     let home_dir = short_isolated_home();
     let home = home_dir.path();
@@ -1274,8 +1281,8 @@ fn desktop_error_decision_blocks_push_and_preserves_remote_ref() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "桌面端回答 Error 时必须拒绝: {}",
+        Some(6),
+        "桌面端回答 Error（列不出提交）时必须按内部错误拒绝: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
@@ -1305,6 +1312,10 @@ fn run_cli_in(repo_dir: &Path, home: &Path, remote_url: &str, stdin: &str) -> Ou
         .current_dir(repo_dir)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
+        // CLI 派生的 git 子进程也要拿到同一套隔离（AGENTS.md §7）。
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1360,6 +1371,10 @@ fn concurrent_pushes_from_two_repositories_are_isolated() {
             .current_dir(&fixture.work)
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
+            // CLI 派生的 git 子进程也要拿到同一套隔离（AGENTS.md §7）。
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1427,6 +1442,10 @@ fn desktop_crash_mid_request_exits_with_an_ipc_error() {
         .current_dir(&fixture.work)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
+        // CLI 派生的 git 子进程也要拿到同一套隔离（AGENTS.md §7）。
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

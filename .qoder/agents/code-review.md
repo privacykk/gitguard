@@ -59,7 +59,7 @@ tools: Read, Grep, Glob, Bash
 
 ### 4. 终端输出过滤与凭据脱敏
 
-- 经 `sanitize()` 与 `redact_url()`（`crates/gitguard-cli/src/terminal.rs`）的路径不得被绕过：控制字符、ANSI 转义、bidi 控制符必须在渲染前过滤；`scheme://` authority 中的用户名/密码替换为 `***`。新增任何写终端的位置都要走同一套过滤。
+- 经 `sanitize()` 与 `redact_url()`（`crates/gitguard-cli/src/terminal/render.rs`）的路径不得被绕过：控制字符、ANSI 转义、bidi 控制符必须在渲染前过滤；`scheme://` authority 中的用户名/密码替换为 `***`。新增任何写终端的位置都要走同一套过滤。
 - 颜色码只能在过滤之后由 GitGuard 自己叠加；`NO_COLOR` / `TERM=dumb` 时不着色；分页、配色与翻页只影响展示，不得改变任何放行决定。
 - 终端交互只读写 `/dev/tty`（Hook stdin 已被 Git 占用）；stdout/stderr 是否终端与 `/dev/tty` 可打开必须同时成立才走终端通道，否则只走 IPC，判断不了按拒绝。
 - 日志与 `stderr` 不得出现 Token、私钥、完整环境变量、含密码的 URL；错误信息只写 `stderr`。桌面端日志同样适用。

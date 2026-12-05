@@ -26,7 +26,7 @@
 
 ### 2.2 未实现（不得在 README、UI、文档中描述为已具备）
 
-SQLite 与数据模型、一次性批准之外的授权模型、系统凭据库、审计的防篡改与配置变更记录、Hook 脚本的正文字节摘要（完整性靠标记行/版本行/调用行的结构校验，非哈希，无法区分「照抄合法结构」的改写）、Windows 实现、三平台真实环境验收。
+SQLite 与数据模型、一次性批准之外的授权模型、系统凭据库、审计的防篡改与配置变更记录、Hook 脚本的正文字节摘要（完整性靠标记行/版本行/调用行的结构校验，非哈希，无法区分「照抄合法结构」的改写）、远程认证身份的配置管理与连接测试（ID-003：本轮只建模引用边界，不读取 Keychain、不做 `ssh -T` / `git ls-remote` 类网络探测）、把配置层绑定写入仓库 Git 配置的「应用配置」动作（ID-006：生效检测只诊断不修复）、Windows 实现、三平台真实环境验收。
 
 ### 2.3 已冻结的取舍
 
@@ -125,7 +125,7 @@ SQLite 与数据模型、一次性批准之外的授权模型、系统凭据库�
 ### M7 Git 边界与异常时序（部分完成）
 
 - [x] 多 push URL、`pushurl`、URL rewrite、直接 URL、`core.hooksPath` 指向共享目录：单 `pushurl` 分离、`insteadOf` URL rewrite、直接 URL 推送（按「输入不可信」要求确认，开关关闭也不跳过）、`core.hooksPath` 共享目录（命中受保护记录时拒绝误放行；削弱点已写入 SECURITY）均已由集成测试验证；仅剩「同一 remote 配置多个 pushurl」未验证，列在 SECURITY 未验证清单。
-- [x] worktree、detached HEAD、仓库移动 / 重命名 / 删除、浅克隆：worktree 共用主仓库 Hook：带登记 id 的脚本按 id 命中原记录，保护开启、拿不到确认时 worktree 推送被拒且远端 ref 不变；worktree 顶层目录由 `git` 单测单独验证；detached HEAD 确认后重新校验失败退出码 3；浅克隆快进可确认、缺历史由桌面端预览拒绝（`Error` → CLI 退出码 1）；仓库移动 / 改名后带 id 的 Hook 仍按 `repository_id` 找到原记录（沿用开关，不会当新仓库静默放行），记录不存在按「记录丢失」仍要求确认（既有测试 `repository_id_lookup_survives_a_moved_repository` 与 CLI「记录丢失」集成测试覆盖）。
+- [x] worktree、detached HEAD、仓库移动 / 重命名 / 删除、浅克隆：worktree 共用主仓库 Hook：带登记 id 的脚本按 id 命中原记录，保护开启、拿不到确认时 worktree 推送被拒且远端 ref 不变；worktree 顶层目录由 `git` 单测单独验证；detached HEAD 确认后重新校验失败退出码 3；浅克隆快进可确认、缺历史由桌面端预览拒绝（`Error` → CLI 退出码 6，与终端通道「列不出提交」一致）；仓库移动 / 改名后带 id 的 Hook 仍按 `repository_id` 找到原记录（沿用开关，不会当新仓库静默放行），记录不存在按「记录丢失」仍要求确认（既有测试 `repository_id_lookup_survives_a_moved_repository` 与 CLI「记录丢失」集成测试覆盖）。
 - [ ] 多仓库并发推送、桌面端崩溃与重启、系统休眠后的请求回收：并发隔离与崩溃断连（退出码 7）已验证；重启后内存 pending 丢失按 fail-closed 属既有设计；系统休眠尚未验证。
 
 **验收**：无法安全判断时拒绝，且远端 ref 未变化。已落地的保证见 `docs/SECURITY.md`「Git 边界按真实推送地址判定」与「并发与异常时序不误放行」；残余未验证项（同一 remote 多个 pushurl、系统休眠）列在「明确不属于当前保证」。验证入口：`cargo test -p gitguard-cli --test git_hook`、`cargo test -p gitguard-git`、`cargo test -p gitguard-desktop`。

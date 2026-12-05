@@ -36,7 +36,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 | `gitguard-policy`        | 原型策略 `evaluate`（仅供 `--policy` 调试）与正式策略 `evaluate_push`（优先级链，纯逻辑）                                                                                                                                                                                                                                                                         |
 | `gitguard-config`        | 本地 JSON 配置读写（全局默认值与紧急禁用/禁止身份/默认身份、仓库登记与开关/绑定模式与绑定身份/分支规则/remote 快照（含 push URL）、提交身份登记表与状态、Hook 状态），原子写入；损坏时不覆盖。另提供纯比较函数 `check_identity_config`（配置层预期 vs Git 实际生效）与 `effective_identity`（继承/显式取哪一个身份），只算状态不执行 Git；身份操作绝不写 Git 配置 |
 | `gitguard-git`           | 仓库根路径、Hook 目录、提交列表、ref 预校验、祖先关系判断；只读地取生效 `user.name` / `user.email` 及来源层与环境变量存在性（`effective_identity`，返回 `EffectiveIdentity` / `IdentityConfigEntry` / `ConfigScope`）、remote 的 fetch / push URL（`list_remotes`、`push_url`、`fetch_url`）（`Command` 参数数组，不做策略，不写配置）                            |
-| `gitguard-ipc`           | Unix Domain Socket 服务端与客户端、JSON + 换行协议、超时、socket 权限 `0600`                                                                                                                                                                                                                                                                                      |
+| `gitguard-ipc`           | Unix Domain Socket 服务端与客户端、JSON + 换行协议、超时、socket 所在目录权限 `0700` 与文件权限 `0600`                                                                                                                                                                                                                                                                                      |
 | `gitguard-hook`          | `pre-push` Hook 的安装、卸载、备份链式调用与健康检查；把仓库 id 与版本标记写进脚本，校验标记行/版本行/CLI 调用行以检测篡改与版本落后，卸载前做内容级校验                                                                                                                                                                                                          |
 | `gitguard-audit`         | 审计事件模型（请求/结果/原因码/通道，以及身份与绑定变更事件）、统一脱敏（URL、Token、私钥、控制字符）、JSONL 追加与保留清理、诊断摘要渲染与导出                                                                                                                                                                                                                   |
 | `gitguard-cli`           | 参数校验、读取 stdin、逐行解析 ref、按仓库 id / 路径 / 全局开关判定、选择通道、确认后重新校验 ref、写审计事件、退出码映射（bin：`gitguard`）                                                                                                                                                                                                                      |
@@ -50,16 +50,16 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 前端技术栈与分层：
 
 - Element Plus 2 提供按钮、输入、开关、标签、菜单、进度条等控件，在 `src/elementPlus.ts` 按需注册（只登记界面用到的组件，`main.ts` 与前端测试共用同一份清单）；Tailwind CSS 4 通过 `@tailwindcss/vite` 提供布局与间距，设计令牌集中在 `src/style.css` 的 `@theme`，并把 `--el-*` 变量对齐到同一套颜色。Element Plus 的样式以组件为单位引入 `theme-chalk/el-*.css`，与注册清单成对维护，同样包在 `layer(element-plus)` 里，排在 preflight 与 utilities 之间，保证原子类能覆盖组件默认宽度与颜色，同时不让 preflight 破坏组件样式。`src/elementPlus.test.ts` 会扫描模板里的 `el-*` 标签，防止新增组件忘记注册；它不检查 `style.css` 是否引入了对应的 `theme-chalk/el-*.css`，样式仍需手工成对补上。
-- 重复结构封装在 `src/components/ui`：`PageHeader`（标题+说明+动作）、`SurfaceCard`（卡片容器，`tone="planned"` 自带「规划中」标签）、`CardGrid`（自适应列）、`StatCard`、`StatusTag`、`SettingRow`、`RepoRow`、`PathText`、`NoticeBanner`、`EmptyPanel`、`StepList`、`PlannedList`。页面只组合这些组件。
+- 重复结构封装在 `src/components/ui`：`PageHeader`（标题+说明+动作）、`SurfaceCard`（卡片容器，`tone="planned"` 自带「规划中」标签）、`CardGrid`（自适应列）、`StatCard`、`StatusTag`、`SettingRow`、`RepoRow`、`PathText`、`NoticeBanner`、`EmptyPanel`、`StepList`、`PlannedList`、`BranchRulesEditor`（分支规则编辑）、`PushActivityGraph`（推送活跃度图）。页面只组合这些组件。
 - 这些组件只影响外观：状态色由 `statusCodes.ts` 的白名单映射给出，未知状态一律用警示色；组件不判断是否放行。
 - 字号与颜色一样走令牌：`text-meta`（13px）、`text-caption`（12px）、`text-micro`（11px）、`text-title`（15px）定义在 `@theme`，组件不写任意值。`src/shims-vue.d.ts` 只是给不识别 `.vue` 的语言服务兜底的默认导出声明，不参与运行时，以 `vue-tsc` 的推导为准；工作区用 `.vscode/settings.json` 关掉 Vetur 校验，避免与 Volar 重复报错。
 
 | 视图               | 数据来源                                                                                                                                                        | 边界                                                                                                             |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DashboardView`    | `get_settings`、待确认请求、Hook 健康状态                                                                                                                       | 只汇总展示；未知 Hook 状态计入「异常」而不是「正常」                                                             |
+| `DashboardView`    | `get_settings`、`get_audit_log`、待确认请求、Hook 健康状态                                                                                                      | 只汇总展示；未知 Hook 状态计入「异常」而不是「正常」                                                             |
 | `IdentitiesView`   | `save_identity`、`remove_identity`（可带接管身份 id）、`set_identity_denied`、`set_identity_status`、`set_default_identity`                                     | 只展示与录入；身份只按 `user.email` 匹配提交，不当作远端认证身份；所有写操作都不触碰 Git 配置                    |
 | `RepositoriesView` | `add_repository`、`toggle_repo_protection`、`open`（目录选择）                                                                                                  | 目录选择返回值不被信任，一律在 Rust 侧重新校验                                                                   |
-| `PoliciesView`     | `get_settings`、`set_unregistered_protection`、`set_emergency_push_disabled`、`set_repo_binding`、`inspect_identity_config`、`set_branch_rules`、`sync_remotes` | 只录入配置与展示判定顺序；优先级计算仍在 `gitguard-policy`，界面不实现策略；配置生效检测只读，结果不构成放行依据 |
+| `PoliciesView`     | `get_settings`、`set_unregistered_protection`、`set_emergency_push_disabled`、`set_identity_denied`、`set_repo_binding`、`set_branch_rules`、`inspect_identity_config`、`sync_remotes` | 只录入配置与展示判定顺序；优先级计算仍在 `gitguard-policy`，界面不实现策略；配置生效检测只读，结果不构成放行依据 |
 | `ApprovalView`     | 待确认请求、`confirm_push` / `cancel_push`                                                                                                                      | 复用 `PushConfirmation`；`requestId` 作 key，新请求清空已输入内容                                                |
 | `AuditView`        | `get_audit_log`、`build_diagnostics`、`export_diagnostics`                                                                                                      | 只读展示推送确认事件与身份/绑定变更事件；页面内容不构成审计凭证，不参与任何放行判断                              |
 | `SettingsView`     | `get_settings`、`set_confirmation_timeout`、`set_app_menu`                                                                                                      | 超时只做格式校验，越界由后端拒绝；语言切换不改变任何放行决定                                                     |
@@ -113,7 +113,10 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - 原因码是机器可读契约：只出现在 CLI 拒绝时的 `stderr` 一行（`push blocked by policy (<code>)`）与单测断言里，不写进审计、不返回给前端；文案可以改，这些字符串不能漂。改动必须同步本节、`README.md` 与 `gitguard-policy` 的测试。
 - `repository_protected` 故意不用 `confirmation_required`：后者属于审计命名空间（`gitguard_audit::reason`），两套码同值会让排障时无法判断来源。
 - 删除远端 ref（`RewriteState::Deletion`）不属于第 5 层的「高风险改写」——那一层比的是丢弃已有提交；删除仍受第 3 层禁止规则与第 6~8 层的分支规则、开关裁决，保护开启时照样要求确认。`RewriteState::Unknown` 与任何未被显式列出的状态都按 fail-closed 处理，绝不构成放行理由。
-- `RequireConfirmation` 之后的退出码取决于确认通道与重新校验结果（见「推送确认链路」与「错误边界」）：确认且 ref 未变 → 0，取消 / 超时 / `Error` / ref 已变 → 1，IPC 不可用 → 7。
+- 分支规则的 glob 按 Unicode 字符匹配（不是按字节）：`?` 恰好匹配一个字符，`*` 不跨 `/`，`**` 可以跨 `/`；一条模式最多 64 个通配符（`*` 与 `?` 各计 1），超限在写入与加载两侧都拒绝。匹配用带备忘的 DP（O(模式长度 × 文本长度)），畸形模式不会让 Hook 挂死。改动匹配语义必须同步本节与该 crate 的单测。
+- 配置文件在**加载时**做与写入侧相同的形状校验（超时 `1..=3600`、分支模式、remote 快照、身份字段），手工编辑出的非法配置直接报错（错误里带字段路径），不会带着非法值进入策略层。
+- 审计的追加与保留清理在同一进程内互斥（进程内互斥量，未引入跨进程文件锁）；跨进程并发仍有丢行窗口，见 `docs/SECURITY.md` 的已知削弱点。
+- `RequireConfirmation` 之后的退出码取决于确认通道与重新校验结果（见「推送确认链路」与「错误边界」）：确认且 ref 未变 → 0，用户取消 / 超时 → 1，确认后 ref 重新校验失败 → 3，桌面端确认响应为 `Error`（无法构建预览或确认时重新校验失败）→ 6，IPC 不可用 → 7。
 
 ## 确认通道选择
 
@@ -139,7 +142,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 1. `git push` 触发 `pre-push`，Git 通过参数传入 `<remote-name> <remote-url>`，通过 stdin 传入四字段 ref 行。
 2. Hook 脚本执行 `gitguard hook pre-push --repository-id <uuid> <remote-name> <remote-url>`；脚本里没有任何「跳过确认」的开关。存在被备份的用户 Hook 时，只有 CLI 以 0 放行后才会 `exec` 它；CLI 拒绝则 `|| exit $?` 立即结束，不会绕到原 Hook。`--repository-id` 是桌面端写入脚本的登记记录 id，只用于确认「这条 Hook 属于哪次登记」。
 3. CLI 完整读取 stdin，逐行解析 `local ref / local oid / remote ref / remote oid`；任意一行非法都拒绝整个请求。
-4. CLI 通过 `git rev-parse --show-toplevel` 得到仓库规范路径，读取配置；只有该仓库被显式关闭保护时才直接放行（退出码 0）。判定顺序（`gitguard_config::push_confirmation_state`）：脚本带 id 且配置里有同 id 记录 → 只看该记录的开关（仓库移动后仍沿用原选择）；带 id 但配置里找不到 → 按「记录丢失」处理，仍要求确认并提示重新登记；不带 id（旧版脚本）→ 按规范路径查记录，查不到才回落全局开关。
+4. CLI 通过 `git rev-parse --show-toplevel` 得到仓库规范路径，读取配置；只有该仓库被显式关闭保护时才直接放行（退出码 0）。判定顺序由 `gitguard_config::resolve_repository` 解析登记记录、CLI 把记录与其余事实组装成 `PolicyInput`、再由 `gitguard_policy::evaluate_push` 裁决：脚本带 id 且配置里有同 id 记录 → 只看该记录的开关（仓库移动后仍沿用原选择）；带 id 但配置里找不到 → `RecordMissing`，按「记录丢失」处理，仍要求确认并提示重新登记；不带 id（旧版脚本）→ 按规范路径查记录，查不到才回落全局开关。
 5. 否则按上一节选择确认通道：终端通道在本地渲染并等待输入；桌面端通道构造 `PushConfirmationRequest`（`uuid` v4 作为 `request_id`），经 IPC 发送并等待响应，等待上限取配置值（最少 1 秒）。
 6. 桌面端收到请求后列出每个 ref 的待推送提交（列不出即回 `Error`），把非快进更新标为 `rewrite` 风险，把它存为当前唯一待确认请求，向前端发 `push-request-received` 事件，并在最长「配置超时」内等待用户决定。
 7. 前端展示仓库、remote、目标 ref、提交列表与倒计时；用户必须手工输入 `yes` 才允许确认。
@@ -149,11 +152,13 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 | Hook 收到的响应                 | CLI 行为                     |
 | ------------------------------- | ---------------------------- |
 | `Confirmed` 且 ref 重新校验通过 | 退出码 0，原 `git push` 继续 |
-| `Confirmed` 但 ref 已变化       | 退出码 1，远端不变           |
+| `Confirmed` 但 ref 已变化       | 退出码 3，远端不变           |
 | `Cancelled` / `Timeout`         | 退出码 1，远端不变           |
-| `Error`                         | 退出码 1，远端不变           |
+| `Error`                         | 退出码 6，远端不变           |
 | 无响应 / 连接失败               | 退出码 7，远端不变           |
 | `request_id` 不匹配             | 退出码 7，远端不变           |
+
+`Error` 表示桌面端无法完成这次确认（列不出提交，或确认时重新校验 ref 失败）：与终端通道「列不出提交」同属内部错误，统一映射为 6，两条通道对同一类故障给出同一个稳定码。用户取消与超时才是「明确拒绝」（1）。
 
 ## 一次性批准与并发
 
@@ -182,7 +187,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 | ------------- | -------------------------------------------------------------------------------------- |
 | 配置（macOS） | `~/Library/Application Support/dev.gitguard.desktop/config.json`                       |
 | 配置（Linux） | `$XDG_CONFIG_HOME/gitguard/config.json`（未设置时为 `~/.config/gitguard/config.json`） |
-| IPC socket    | 平台配置目录下 `dev.gitguard.desktop/gitguard.sock`（权限 `0600`）                     |
+| IPC socket    | 平台配置目录下 `dev.gitguard.desktop/gitguard.sock`（所在目录 `0700`、socket 文件 `0600`） |
 | Hook 备份     | `<hooks 目录>/pre-push.gitguard-backup`                                                |
 | 审计日志      | 与配置文件同目录的 `audit.jsonl`（JSONL，权限 `0600`）                                 |
 | 诊断摘要      | 导出时写入配置文件同目录的 `diagnostics-<毫秒时间戳>.txt`（权限 `0600`）               |
@@ -197,7 +202,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - Hook 目录由 `git rev-parse --git-path hooks` 解析，因此尊重用户的 `core.hooksPath`；linked worktree 的 `--git-path hooks` 指向主仓库公共 hooks 目录，worktree 推送同样触发已安装的 Hook。
 - 安装：没有 Hook 时直接写入；已是 GitGuard 的 Hook 时按当前 CLI 路径与仓库 id 重写；存在外来 Hook 时备份为 `pre-push.gitguard-backup` 并写入链式脚本；外来 Hook 且备份已存在时拒绝安装。仓库 id 只接受 UUID 字符集，否则拒绝写脚本。
 - 卸载：有备份则还原为 `pre-push`；没有备份则删除；Hook 已被其它工具替换时拒绝删除。
-- 健康检查只读文件：含 GitGuard 标记为 `Healthy`，缺失为 `Missing`，无标记且有备份为 `Modified`，无标记且无备份为 `Conflict`，读不到为 `Unknown`。
+- 健康检查只读文件：Hook 不存在为 `Missing`；有标记但 CLI 调用行被删改为 `Modified`；有标记与合法调用行、但缺版本行或版本落后为 `Outdated`；有标记、合法调用行且版本不低于当前为 `Healthy`；无标记且存在备份为 `Modified`（有人绕过 GitGuard 改过 Hook）；无标记且没有备份为 `Conflict`（用户自己的 Hook 占着位置）；Hook 目录解析或文件读取失败为 `Unknown`。以上都是结构校验，不计算脚本正文字节哈希。
 - 安装与卸载只在用户通过桌面端「添加仓库」时发生，不会扫描或修改未登记的仓库。
 
 ## 仓库登记与保护开关
@@ -217,7 +222,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - 前端在 `apps/desktop/src/statusCodes.ts` 做白名单收窄；未知错误码统一渲染 fail-closed 文案，不推断推送结果；`toCommandErrorHintKey` 同时给出该码的排查建议（`errors.hints.*`）。
 - 身份相关的码组同样有白名单与 fail-closed 回落：`identityStatus`（`active` / `disabled`，未知按「已停用」展示）、`bindingMode`（`inherit` / `explicit`）、`repoIdentityStatus`（`unbound` / `inherited` / `explicit` / `binding_broken`，未知按「绑定失效」）、`identityConfigStatus`（`aligned` / `git_config_mismatch` / `unbound` / `binding_broken` / `indeterminate`，未知按「无法判断」，绝不回落成 `aligned`）、`gitConfigScope`（未知来源统一说「未知来源」）、`audit.identityActions`（8 个动作码 + `unknown`）。
 - 审计字段同样先收窄：`audit.events` / `audit.results` / `audit.channels` / `audit.reasons` 只白名单命中的码才有文案，未知值落到 `unknown`，不回显原始字符串。
-- command 返回值在 `apps/desktop/src/api.ts` 做形状校验；形状不完整时按「没有待确认请求」处理，不会凭空生成可确认的界面。
+- command 返回值在 `apps/desktop/src/api/` 做形状校验（`shapes.ts` 契约、`parse*.ts` 逐条校验、`commands.ts` 调 `invoke`；`index.ts` 是对外入口）；形状不完整时按「没有待确认请求」处理，不会凭空生成可确认的界面。
 - 支持 `zh-CN` 与 `en-US`。初始语言优先级：本地记忆（`localStorage` 键 `gitguard.locale`）→ 系统语言 → `zh-CN`；切换后写回本地记忆并同步 `document.lang`。
 - 语言切换时同时调用 `set_app_menu(locale)` 重建原生菜单；`en-US` 语言包使用 `satisfies MessageSchema`，结构缺失会在 `vue-tsc` 阶段报错。
 - `SettingsView` 额外返回 `configPath`（camelCase），供设置页展示实际配置文件位置；前端对字段做形状校验，缺失时按加载失败处理而不是编造路径。
@@ -225,16 +230,16 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 
 ## 错误边界
 
-| 错误                                          | 退出码 |
-| --------------------------------------------- | ------ |
-| 明确允许                                      | 0      |
-| 明确拒绝 / 取消 / 超时 / 确认响应为 `Error`   | 1      |
-| 原型调试模式要求确认（不推送）                | 2      |
-| 参数、空输入、非法行、非法 OID                | 3      |
-| 策略不可用                                    | 4      |
-| stdin/stderr I/O                              | 5      |
-| 未分类内部错误                                | 6      |
-| IPC 连接、超时、响应非法、`request_id` 不匹配 | 7      |
+| 错误                                                              | 退出码 |
+| ----------------------------------------------------------------- | ------ |
+| 明确允许                                                          | 0      |
+| 明确拒绝 / 用户取消 / 超时                                        | 1      |
+| 原型调试模式要求确认（不推送）                                    | 2      |
+| 参数、空输入、非法行、非法 OID、非法 UTF-8 stdin，或确认后 ref 重新校验失败 | 3      |
+| 策略不可用                                                        | 4      |
+| I/O 与进程执行错误                                                | 5      |
+| 内部错误（含列不出提交、桌面端确认响应为 `Error`）                | 6      |
+| IPC 连接、超时、响应非法、`request_id` 不匹配                     | 7      |
 
 只有显式 `Allow` 映射为 0。可预期错误通过 `Result` 传到 CLI 边界；业务逻辑不解析日志文本，错误信息只写 `stderr`。
 
@@ -244,6 +249,6 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - 身份相关的测试覆盖：登记去重键是 id（同邮箱多条）、默认身份约束与停用默认身份被拒、`Disabled` 身份在策略层仍按 `email` 匹配（固化现状，本轮不改语义）、删除前的引用检查与换绑、`binding_mode` 与旧配置兼容往返、`check_identity_config` 的每种派生状态（读不到 Git 时为 `Indeterminate`）、remote 快照的 push / fetch 双 URL；`gitguard-git` 用临时仓库与 `GIT_CONFIG_GLOBAL` 验证来源层判定、环境变量存在性与失败返回 `Err`；桌面端命令测试覆盖绑定失效、差异稳定码与身份审计事件落盘脱敏；CLI 测试断言警告行只多一行输出、不改变 allow/deny 结果与退出码。
 - `gitguard-audit` 单测覆盖脱敏（URL、Token、私钥、控制字符）、事件序列化、保留与读取、诊断渲染与导出；CLI 集成测试在 IPC 失败与确认路径上断言审计已写出且不含凭据，并用目录占位证明写入失败不改变退出码。
 - `gitguard-git` 与 `gitguard-hook` 的测试使用 `tempfile` 临时仓库；桌面端命令测试通过注入配置路径与临时仓库隔离真实用户配置。
-- Unix 集成测试在临时工作仓库与本地 bare remote 之间真实执行 `git push`，覆盖放行、拒绝、IPC 不可用、仓库级关闭保护与「记录丢失」，并断言被拒绝时远端 ref 未变化；另覆盖 `pushurl` 分离、`insteadOf` URL rewrite、直接 URL 推送（按输入不可信要求确认）、`core.hooksPath` 共享目录、worktree 共享 Hook fail-closed、detached HEAD 重新校验失败（退出码 3）、浅克隆快进可确认、桌面端 `Error` 拒绝、多仓库并发隔离与崩溃断连（退出码 7）。
+- Unix 集成测试在临时工作仓库与本地 bare remote 之间真实执行 `git push`，覆盖放行、拒绝、IPC 不可用、仓库级关闭保护与「记录丢失」，并断言被拒绝时远端 ref 未变化；另覆盖 `pushurl` 分离、`insteadOf` URL rewrite、直接 URL 推送（按输入不可信要求确认）、`core.hooksPath` 共享目录、worktree 共享 Hook fail-closed、detached HEAD 重新校验失败（退出码 3）、浅克隆快进可确认、桌面端列不出提交回 `Error`（退出码 6，与终端通道一致）、多仓库并发隔离与崩溃断连（退出码 7）。
 - IPC 仅实现 Unix（macOS/Linux）；Windows 需要命名管道实现，相关集成测试带 `#![cfg(unix)]` 并在 Windows 跳过。
 - CI（Actions 页面手动触发）在构建前端后执行完整 workspace 检查，确保 Tauri `frontendDist` 可用。

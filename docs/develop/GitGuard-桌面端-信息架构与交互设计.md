@@ -22,7 +22,7 @@
 ```text
 GitGuard
 ├── 总览 Dashboard
-├── 身份管理 Identities          （规划中）
+├── 身份管理 Identities
 ├── 仓库管理 Repositories
 ├── 安全策略 Policies
 ├── 推送确认 Approval
@@ -40,18 +40,18 @@ GitGuard
 
 | 页面     | 数据/命令                                                                                    |
 | -------- | -------------------------------------------------------------------------------------------- |
-| 总览     | `get_settings`、`get_pending_push_request`、`push-request-received` 事件                     |
-| 身份管理 | 无（只展示规划与安全边界）                                                                   |
+| 总览     | `get_settings`、`get_audit_log`（推送活跃度图）、`get_pending_push_request`、`push-request-received` 事件 |
+| 身份管理 | `get_settings`、`save_identity`、`remove_identity`（可带接管身份）、`set_identity_denied`、`set_identity_status`、`set_default_identity` |
 | 仓库管理 | `get_settings`、`add_repository`、`toggle_repo_protection`、`@tauri-apps/plugin-dialog`      |
-| 安全策略 | `get_settings`、`set_unregistered_protection`                                                |
+| 安全策略 | `get_settings`、`set_unregistered_protection`、`set_emergency_push_disabled`、`set_identity_denied`、`set_repo_binding`、`inspect_identity_config`、`set_branch_rules`、`sync_remotes` |
 | 推送确认 | `get_pending_push_request`、`confirm_push`、`cancel_push`、`push-request-received`           |
 | 操作日志 | `get_audit_log`、`build_diagnostics`、`export_diagnostics`（均只读）                         |
-| 设置     | `get_settings`、`set_confirmation_timeout`、`set_app_menu`（新增）、`open-settings` 菜单事件 |
+| 设置     | `get_settings`、`set_confirmation_timeout`、`set_app_menu`、`open-settings` 菜单事件         |
 
 ## 3. 布局与视觉基线
 
 - 左侧侧边栏宽 15rem，可收起为 4.75rem 的图标窄条；右侧内容区上限 80rem 并在剩余空间居中（窗口宽时不把内容挤在左侧）。
-- 卡片统一进 `.grid`（`auto-fit` + 20rem 最小宽度）：宽屏最多三列，中宽两列，窄窗单列；窄窗下侧边栏保持固定宽度，不会降级为顶部横向导航，需要更多横向空间时手动收起为图标窄条。
+- 卡片统一进 `CardGrid`（`auto-fit` + 默认最小宽度 22rem、间距 `gap-3`）：宽屏最多三列，中宽两列，窄窗单列；窄窗下侧边栏保持固定宽度，不会降级为顶部横向导航，需要更多横向空间时手动收起为图标窄条。
 - 间距使用 0.25rem 基准；卡片圆角 0.75rem；信息层级靠字重与颜色区分，不靠大色块。
 - 状态色语义固定：绿色=正常/已启用，黄色=待确认/需注意，红色=失败/冲突，蓝色=可操作。
 - 所有交互元素保留键盘可达的 `focus-visible` 轮廓；开关使用 `role="switch"` + `aria-checked`。
@@ -75,13 +75,16 @@ GitGuard
 - 配置读取失败：总览顶部展示 fail-closed 错误，状态徽标为「有待处理的问题」。
 - 浏览器直接打开 Vite：显示只读提示，所有指标不可操作。
 
-### 4.2 身份管理（规划中）
+### 4.2 身份管理
 
-目的：说明身份能力尚未实现，同时讲清安全边界，避免用户误以为 GitGuard 管理凭据。
+目的：登记「这次推送里的提交是谁写的」，并管理启用状态、全局默认、禁止名单与删除时的换绑；与 SSH / HTTPS 的远端认证身份严格区分。
 
-- 顶部「规划中」徽标 + 明确声明：不创建/保存/切换 Git 身份，不读取系统凭据。
-- 安全边界卡片：不使用 `user.name` / `user.email` 作为远端认证身份；不保存 Token、私钥或含密码的 URL。
-- 三张规划卡片（创建与编辑身份、按仓库绑定身份、身份优先级），统一标记「规划中」，不可点击。
+- 身份列表：展示名、`user.name` / `user.email`、启用状态、是否全局默认、是否命中禁止名单、被多少仓库显式绑定（编辑/删除前的影响面），以及「新增 / 编辑」表单；去重键是身份 id，同一邮箱可以登记多条。
+- 全局默认身份（`set_default_identity`）：只能指向已登记且启用的身份；它是默认身份时不能被停用或删除，需先换一个默认。
+- 启用 / 停用（`set_identity_status`）：停用身份仍能在策略里按归一化邮箱命中 `Known`（本轮不改语义），只是不能接受新绑定。
+- 禁止名单（`set_identity_denied`）：命中禁止清单的提交身份在策略第 3 层按 `identity_denied` 直接拒绝。
+- 删除（`remove_identity`）：被仓库显式绑定或自身是默认身份时回 `identity_in_use`，必须先选择接管身份完成换绑再删除。
+- 安全边界卡片保留：不创建 / 保存 / 切换 Git 身份配置，不读取系统凭据；不使用 `user.name` / `user.email` 作为远端认证身份；所有写操作都不触碰仓库的 Git 配置。
 
 ### 4.3 仓库管理
 
@@ -99,12 +102,13 @@ GitGuard
 
 目的：调整「哪些仓库需要确认」，并解释判定顺序。
 
-- 全局默认：一个开关（未登记仓库也要确认推送），调用 `set_unregistered_protection`，只影响未登记仓库。
-- 判定顺序（只读说明）：已登记仓库看自己的开关 → 未登记仓库看全局默认 → 无法判断一律拒绝。
+- 全局默认：一个开关（未登记仓库也要确认推送），调用 `set_unregistered_protection`，只影响未登记仓库；紧急禁用开关调用 `set_emergency_push_disabled`。
+- 判定顺序（只读说明）：紧急禁用 → 记录丢失 → 显式禁止（身份 / 分支）→ 身份无法判断 → 高风险改写与 remote 失效 → 分支规则 → 仓库开关 → 全局默认；每一层给出稳定原因码，计算全部在 `gitguard-policy`。
+- 禁止身份：每个身份的禁止开关（`set_identity_denied`），另提供跳转到身份管理编辑的入口；逐仓库身份绑定（`set_repo_binding`：继承 / 显式）与只读的配置生效检测（`inspect_identity_config`）。
+- 逐仓库分支规则（`BranchRulesEditor`，`set_branch_rules`）与 remote 快照（`sync_remotes`，展示 push / fetch 双 URL）。
 - 按仓库汇总（只读）：路径 + 该仓库开关 + Hook 状态，修改入口指向仓库管理，避免两处开关不同步。
 - 确认通道说明：终端优先、无控制终端时回落桌面端，通道不可配置。
 - 超时入口：指向设置页。
-- 规划中的策略能力（优先级、身份/remote 绑定）单独列卡片，不可操作。
 
 ### 4.5 推送确认
 
@@ -193,7 +197,9 @@ apps/desktop/src
 │       ├── NoticeBanner.vue    # el-alert 封装
 │       ├── EmptyPanel.vue      # 空态
 │       ├── StepList.vue        # 有序步骤
-│       └── PlannedList.vue     # 规划中能力列表
+│       ├── PlannedList.vue     # 规划中能力列表
+│       ├── BranchRulesEditor.vue # 分支规则编辑（allow / deny / confirm）
+│       └── PushActivityGraph.vue # 推送活跃度图（数据来自 get_audit_log）
 └── views/
     ├── DashboardView.vue
     ├── IdentitiesView.vue
@@ -207,12 +213,12 @@ apps/desktop/src
 Rust：
 
 - `src-tauri/src/menu.rs`：菜单标签、构建函数、`MenuLanguage` 与语言回落测试。
-- `src-tauri/src/lib.rs`：setup 中设置菜单、注册 `on_menu_event`、注册 `set_app_menu` 命令；`SettingsView` 增加 `config_path`。
+- `src-tauri/src/lib.rs`（+ `menu.rs`）：setup 中设置菜单、注册 `on_menu_event`、注册 `set_app_menu` 命令；`SettingsView` 增加 `config_path`。
 
 状态归属：
 
 - `App.vue` 持有 `settings`、`pending`、`busy`、`errorCode` / `errorKey` / `errorHintKey`、`confirmed` 与当前视图。
-- 页面组件只接收 props、发事件，不直接 `invoke`（仓库页的文件夹选择、以及操作日志页的审计读取与诊断摘要除外；两者都只读，不参与放行判断）。
+- 页面组件只接收 props、发事件，不直接 `invoke`（例外：仓库页的文件夹选择、操作日志页的审计读取与诊断摘要、总览页读取审计事件绘制推送活跃度图的 `getAuditLog`；这些调用都只做只读读取或目录选择，不参与放行判断）。
 
 ## 8. 测试计划
 
@@ -236,14 +242,16 @@ Rust：
 
 ## 9. 文档同步
 
-- `README.md`：页面结构、设置快捷键、身份「规划中」与操作日志实际能力的说明。
+- `README.md`：页面结构、设置快捷键、身份管理的实际能力与操作日志的说明。
 - `docs/ARCHITECTURE.md`：桌面端界面结构、菜单 i18n、`open-settings` 事件、`set_app_menu` 与审计命令。
 - `docs/SECURITY.md`：补充「界面导航、快捷键与原生菜单不构成安全控制」与审计不削弱 fail-closed 的说明。
 - `AGENTS.md`：仓库地图与后端硬约束里补上菜单、页面导航与审计的边界。
 
 ## 10. 实现状态
 
-已按本文落地：七个视图、`AppSidebar`（含折叠）、`components/ui` 公共组件、`navigation.ts`、`platform.ts`、`menu.rs`、`set_app_menu` 命令、`open-settings` 事件、`configPath` 字段、`zh-CN` / `en-US` 全量文案；操作日志页已由占位替换为只读审计页，数据来自 `get_audit_log`、`build_diagnostics`、`export_diagnostics`。
+已按本文落地：七个视图、`AppSidebar`（含折叠）、`components/ui` 公共组件（含 `BranchRulesEditor`、`PushActivityGraph`）、`navigation.ts`、`platform.ts`、`menu.rs`、`set_app_menu` 命令、`open-settings` 事件、`configPath` 字段、`zh-CN` / `en-US` 全量文案；操作日志页已由占位替换为只读审计页，数据来自 `get_audit_log`、`build_diagnostics`、`export_diagnostics`。
+
+身份管理与安全策略不再是「规划中」占位：身份页提供登记、编辑、启用/停用、全局默认、禁止名单与带接管身份的删除；策略页提供紧急禁用、未添加仓库全局默认、禁止身份、逐仓库绑定与只读配置生效检测、分支规则与 remote 快照刷新。总览页另外读取 `get_audit_log`，用 `PushActivityGraph` 展示推送活跃度；该读取只用于展示，不参与任何放行判断。
 
 布局：侧边栏宽度由 `AppSidebar` 的 Tailwind 类切换（`w-60` / `w-19`，即 15rem / 4.75rem），折叠状态保存在 `App.vue` 并写入 `localStorage`；内容区上限 `max-w-7xl`（80rem）并居中，卡片统一用 `CardGrid` 自适应列；Element Plus 样式按组件引入并放在 `layer(element-plus)`，Tailwind 原子类负责布局与覆盖。字号用 `text-meta` / `text-caption` / `text-micro` / `text-title` 令牌，不写任意值。
 

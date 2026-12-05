@@ -190,6 +190,14 @@ fn default_identity_and_status_are_persisted_with_audit_events() {
         "disabled"
     );
 
+    // 禁止清单直接改变放行判定，变更必须留下审计行（禁止与解禁各一条）。
+    state
+        .set_identity_denied(&first.identity_id, true)
+        .expect("deny the disabled identity");
+    state
+        .set_identity_denied(&first.identity_id, false)
+        .expect("lift the denial");
+
     // 停用的身份不能成为默认。
     assert!(matches!(
         state.set_default_identity(Some(first.identity_id.clone())),
@@ -212,6 +220,8 @@ fn default_identity_and_status_are_persisted_with_audit_events() {
     assert!(actions.contains(&"identity_created"));
     assert!(actions.contains(&"identity_default_changed"));
     assert!(actions.contains(&"identity_disabled"));
+    assert!(actions.contains(&"identity_denied"));
+    assert!(actions.contains(&"identity_undenied"));
     assert_eq!(tail.skipped_lines, 0, "写入的行都应可解析");
 }
 

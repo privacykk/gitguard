@@ -488,7 +488,7 @@ UNF 全部                       多数依赖 M8 或设计裁定，见 §5 依�
 | UNF-17 | gitguard-ipc | IPC 身份认证与请求签名 | 未实现：仅靠 socket 文件权限（SECURITY:40 已列削弱点；BUG-18 先行收敛） | 需裁定方案 |
 | UNF-18 | gitguard-hook | 脚本正文字节摘要级完整性校验 | 未实现：仅结构校验（BUG-04 先行加严结构校验） | 需裁定哈希存储位置 |
 | UNF-19 | gitguard-audit | 审计防篡改 | 未实现：SECURITY:50 声明非防篡改凭证 | 需裁定 |
-| UNF-20 | gitguard-audit | 除身份/绑定以外的配置变更记录（仓库开关/分支规则/超时/Hook 安装卸载） | 未实现：事件模型仅 5 种推送事件 + 8 种身份/绑定动作 | 可参照 OPT-03 的模式先行立项 |
+| UNF-20 | gitguard-audit | 除身份/绑定以外的配置变更记录（仓库开关/分支规则/超时/Hook 安装卸载） | 未实现：事件模型为 5 种推送事件 + 10 种身份/绑定动作（含禁止清单，见 OPT-03）；仓库开关、分支规则、超时、Hook 安装卸载仍不记录 | 可参照 OPT-03 的模式先行立项 |
 | UNF-21 | gitguard-cli | 策略直接 `Deny` 不写审计 | 现状限制：审计上下文在 `evaluate_push` 返回 RequireConfirmation 后才创建（cli:274 先 return）；SECURITY:50 已声明 | **需裁定是否立项** |
 
 ### UNF-G 文档自述的未验收项（信息架构 §10，人工验收）
@@ -594,7 +594,7 @@ UNF 全部                       多数依赖 M8 或设计裁定，见 §5 依�
 |---|---|---|
 | OPT-01 | 未做 | `src-tauri/src/lib.rs` 已在本轮新增约 700 行（BUG-07/08/09/24 与测试），再叠加 3000 行纯移动会让 diff 无法审查；建议单独一次「只移动」提交，用 `cargo test --workspace` + `clippy` 复核 |
 | OPT-02 | 未做 | 需要 `pnpm tauri build` + DevTools 目检才能断言「无 CSP 违规」，本轮环境无法验证，不做未经证实的声明 |
-| OPT-03 | 未做 | 新增 `IdentityDenied`/`IdentityUndenied` 属**稳定契约**（audit 事件模型 + reason 码 + 前端码表 + 双语文案 + ARCHITECTURE 码表五处联动），适合独立提交 |
+| OPT-03 | 已完成（§11） | `identity_denied` / `identity_undenied` 已在审计事件、桌面端写入、前端码表、双语文案与 ARCHITECTURE 同步落地 |
 | OPT-04/05 | 未做 | 同步命令改 async、收窄配置锁都影响「IPC 等待预算」，需要在真机上观察死锁与 UI 冻结，不能在无 GUI 验收的情况下声称完成 |
 | OPT-13 | 未做 | 给 `list_commits` 加 `limit` 会改 `gitguard-git` 公开签名并波及 cli 与 src-tauri 两侧调用点，适合独立提交（且必须保持 `collect_committer_emails` 全量） |
 | UNF-01/02 | 未做 | 需要新增集成测试（多 pushurl）与休眠唤醒验收；UNF-03 起是 Windows/发布/裁定项，不在本轮范围 |
@@ -707,3 +707,13 @@ pnpm test:frontend                                                      EXIT 0�
 - **测试**：`cargo test -p gitguard-ipc`（路径形状、目录与文件权限、占用探测、残留清理）、`cargo test -p gitguard-cli --test git_hook`（集成测试复刻的 socket 路径同步更新后 33 例全通过）。
 - **文档**：README 运行文件表、ARCHITECTURE 运行文件表与模块职责、SECURITY「本地传输最小权限」、AGENTS §3/§5 同步新路径。
 - **兼容性**：升级后旧路径的 socket 文件成为残留；新版本所有读写方都走新路径，残留文件不影响运行（下次清理不受影响）。
+
+
+---
+
+## 11. OPT-03 禁止清单补审计事件（2026-12-05）
+
+- **动机**：禁止清单直接改变策略链「显式禁止身份」层，变更却没有痕迹，与身份/绑定审计的设计目的不一致。
+- **改动**：`gitguard_audit::IdentityAuditAction` 增加 `IdentityDenied` / `IdentityUndenied`（`as_str` 为 `identity_denied` / `identity_undenied`）；桌面端 `set_identity_denied` 在 persist 成功后按既有 `record_identity_event` 约定写一行（失败只 stderr，不改变命令结果）；前端 `IDENTITY_AUDIT_ACTION_CODES` 与 `toIdentityAuditActionTone`（禁止用警示色）、`zh-CN` / `en-US` 文案、`docs/ARCHITECTURE.md` 动作码表同步。
+- **测试**：`cargo test -p gitguard-audit -p gitguard-desktop`（身份事件测试追加禁止与解禁两条并断言可解析）、`pnpm test:frontend`（动作码表与文案联动）。
+- **边界**：只记录「禁止 / 解禁」这一动作本身，不记录推送结果；审计仍然不是防篡改凭证，也不参与任何放行判断。

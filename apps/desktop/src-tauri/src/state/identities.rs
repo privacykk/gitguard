@@ -186,7 +186,11 @@ impl AppState {
         denied: bool,
     ) -> std::result::Result<(), CommandError> {
         let mut configuration = lock(&self.configuration);
-        if denied && gitguard_config::find_identity(&configuration.config, identity_id).is_none() {
+        // 禁止清单直接改变策略链「显式禁止身份」层，变更必须留痕；
+        // 先取展示名，再改配置（借用检查也要求先算完再释放）。
+        let label = gitguard_config::find_identity(&configuration.config, identity_id)
+            .map(identity_display_name);
+        if denied && label.is_none() {
             return Err(command_error(ERROR_IDENTITY_NOT_FOUND));
         }
         let ids = &mut configuration.config.global.denied_identity_ids;
@@ -197,7 +201,20 @@ impl AppState {
         } else {
             ids.retain(|existing| existing != identity_id);
         }
-        self.persist_command(&configuration, "could not save the identity deny state")
+        self.persist_command(&configuration, "could not save the identity deny state")?;
+        drop(configuration);
+
+        self.record_identity_event(
+            if denied {
+                IdentityAuditAction::IdentityDenied
+            } else {
+                IdentityAuditAction::IdentityUndenied
+            },
+            label.as_deref(),
+            Some(identity_id),
+            None,
+        );
+        Ok(())
     }
 
     /// 为仓库设置身份绑定（模式 + 目标身份）。

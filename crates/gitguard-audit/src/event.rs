@@ -229,6 +229,10 @@ pub enum IdentityAuditAction {
     IdentityEnabled,
     /// 停用提交身份。
     IdentityDisabled,
+    /// 把身份加入全局禁止推送清单（直接改变放行判定）。
+    IdentityDenied,
+    /// 把身份移出全局禁止推送清单。
+    IdentityUndenied,
     /// 修改全局默认身份。
     IdentityDefaultChanged,
     /// 仓库绑定或切换了提交身份。
@@ -246,6 +250,8 @@ impl IdentityAuditAction {
             Self::IdentityRemoved => "identity_removed",
             Self::IdentityEnabled => "identity_enabled",
             Self::IdentityDisabled => "identity_disabled",
+            Self::IdentityDenied => "identity_denied",
+            Self::IdentityUndenied => "identity_undenied",
             Self::IdentityDefaultChanged => "identity_default_changed",
             Self::RepositoryBound => "repository_bound",
             Self::RepositoryUnbound => "repository_unbound",

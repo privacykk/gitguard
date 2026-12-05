@@ -405,6 +405,8 @@ export const IDENTITY_AUDIT_ACTION_CODES = [
   "identity_removed",
   "identity_enabled",
   "identity_disabled",
+  "identity_denied",
+  "identity_undenied",
   "identity_default_changed",
   "repository_bound",
   "repository_unbound",
@@ -428,7 +430,11 @@ export function toIdentityAuditActionMessageKey(value: unknown): string {
 
 /** 身份变更事件的色调：删除/停用用警示色，其余中性。 */
 export function toIdentityAuditActionTone(value: unknown): StatusTone {
-  if (value === "identity_removed" || value === "identity_disabled") {
+  if (
+    value === "identity_removed" ||
+    value === "identity_disabled" ||
+    value === "identity_denied"
+  ) {
     return "warning";
   }
   return "info";

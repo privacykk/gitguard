@@ -391,6 +391,8 @@ const enUS = {
       identity_removed: "Identity removed",
       identity_enabled: "Identity enabled",
       identity_disabled: "Identity disabled",
+      identity_denied: "Identity denied pushes",
+      identity_undenied: "Identity denial lifted",
       identity_default_changed: "Default identity changed",
       repository_bound: "Repository bound",
       repository_unbound: "Repository unbound",

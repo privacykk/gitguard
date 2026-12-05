@@ -148,7 +148,7 @@ EOF
 
 ## 审计与诊断
 
-- 审计不再只由 CLI 写入：推送确认事件仍由 CLI 写入（进入确认流程时写一条 `request_created`，随后写本次结果 `confirmed` / `cancelled` / `timeout` / `failure`，字段包括时间（Unix 秒）、事件、结果、稳定原因码、确认通道、仓库路径、仓库 id、remote 名称与 URL、`request_id` 与 ref 数量）；身份与仓库绑定的变更事件（`identity_created` / `identity_updated` / `identity_removed` / `identity_enabled` / `identity_disabled` / `identity_default_changed` / `repository_bound` / `repository_unbound`）由桌面端在命令成功后写入同一个 `audit.jsonl`，失败只记一行 `stderr` 提示，不改变命令结果。桌面端不补记推送结果，避免同一次推送出现两条互相矛盾的记录。
+- 审计不再只由 CLI 写入：推送确认事件仍由 CLI 写入（进入确认流程时写一条 `request_created`，随后写本次结果 `confirmed` / `cancelled` / `timeout` / `failure`，字段包括时间（Unix 秒）、事件、结果、稳定原因码、确认通道、仓库路径、仓库 id、remote 名称与 URL、`request_id` 与 ref 数量）；身份与仓库绑定的变更事件（`identity_created` / `identity_updated` / `identity_removed` / `identity_enabled` / `identity_disabled` / `identity_denied` / `identity_undenied` / `identity_default_changed` / `repository_bound` / `repository_unbound`）由桌面端在命令成功后写入同一个 `audit.jsonl`，失败只记一行 `stderr` 提示，不改变命令结果。桌面端不补记推送结果，避免同一次推送出现两条互相矛盾的记录。
 - 身份变更事件与推送事件形状不同，审计页按行形状分派；无法解析的行只计入「跳过的行」，不对内容做猜测。
 - 写入前统一脱敏：URL 中的用户名与密码、`access_token` 等敏感查询参数、`KEY=VALUE` 形式的 Token / 密码 / 私钥、常见 Token 前缀（`ghp_`、`xoxb-` 等）以及 PEM 私钥整段都会被替换；控制字符、ANSI 转义与 bidi 控制符替换为空格，单字段截断到 512 字符。
 - 保留策略：最多 30 天 / 2000 条，每次写入后按「同目录临时文件 + rename」清理一次；没有需要删除的内容时不重写文件。

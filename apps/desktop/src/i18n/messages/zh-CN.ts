@@ -359,6 +359,8 @@ const zhCN = {
       identity_removed: "删除身份",
       identity_enabled: "启用身份",
       identity_disabled: "停用身份",
+      identity_denied: "禁止身份推送",
+      identity_undenied: "解除身份禁止",
       identity_default_changed: "修改默认身份",
       repository_bound: "仓库绑定身份",
       repository_unbound: "仓库解除绑定",

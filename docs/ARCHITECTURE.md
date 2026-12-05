@@ -25,7 +25,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - `gitguard-git` 是唯一执行 Git 的地方，统一使用 `Command` 参数数组、`GIT_TERMINAL_PROMPT=0`，外部输入先校验再交给 Git；祖先关系判断（`merge-base --is-ancestor`）只用于展示非快进风险。读取生效身份配置（`git config --list --show-origin --get-regexp`）与 remote 的 fetch/push 双 URL 也只用于展示与诊断：不写 Git 配置、不做网络探测（不跑 `ssh -T`、`git ls-remote`）、不参与任何放行判断；环境变量只记录「是否设置」，值不落任何输出。
 - `gitguard-ipc` 只搬运请求与响应，不做策略判断；通信失败一律是 `IpcError`。
 - `gitguard-hook` 只管理 Hook 文件，不判断是否允许推送，也不启动常驻进程。
-- `gitguard-audit` 只记录与展示准备：不判断策略，不执行 Git；写入失败只向上返回错误，由调用方写 `stderr`，绝不改变退出码；所有写入字段先经过脱敏。推送确认事件只由 CLI 写入、桌面端不补记，避免同一次推送出现两条矛盾的记录；身份与绑定变更事件目前只由桌面端命令写入（配置层的身份变更只有这一个入口），同样只是配置变更的痕迹，不构成放行依据。
+- `gitguard-audit` 只记录与展示准备：不判断策略，不执行 Git；写入失败只向上返回错误，由调用方写 `stderr`，绝不改变退出码；所有写入字段先经过脱敏。推送确认事件只由 CLI 写入、桌面端不补记，避免同一次推送出现两条矛盾的记录；身份与绑定变更事件、以及仓库开关 / 分支规则 / 超时 / 紧急开关的配置变更事件只由桌面端命令写入，同样只是配置变更的痕迹，不构成放行依据。
 - 桌面端与前端都不实现策略：界面状态、隐藏按钮都不构成安全控制，放行决定只来自 Rust。
 
 ## 模块职责
@@ -38,7 +38,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 | `gitguard-git`           | 仓库根路径、Hook 目录、提交列表、ref 预校验、祖先关系判断；只读地取生效 `user.name` / `user.email` 及来源层与环境变量存在性（`effective_identity`，返回 `EffectiveIdentity` / `IdentityConfigEntry` / `ConfigScope`）、remote 的 fetch / push URL（`list_remotes`、`push_url`、`fetch_url`）（`Command` 参数数组，不做策略，不写配置）                            |
 | `gitguard-ipc`           | Unix Domain Socket 服务端与客户端、JSON + 换行协议、超时、socket 所在 `ipc/` 子目录权限 `0700` 与文件权限 `0600`                                                                                                                                                                                                                                                                                      |
 | `gitguard-hook`          | `pre-push` Hook 的安装、卸载、备份链式调用与健康检查；把仓库 id 与版本标记写进脚本，校验标记行/版本行/CLI 调用行以检测篡改与版本落后，卸载前做内容级校验                                                                                                                                                                                                          |
-| `gitguard-audit`         | 审计事件模型（请求/结果/原因码/通道，以及身份与绑定变更事件）、统一脱敏（URL、Token、私钥、控制字符）、JSONL 追加与保留清理、诊断摘要渲染与导出                                                                                                                                                                                                                   |
+| `gitguard-audit`         | 审计事件模型（请求/结果/原因码/通道，以及身份/绑定与配置变更事件）、统一脱敏（URL、Token、私钥、控制字符）、JSONL 追加与保留清理、诊断摘要渲染与导出                                                                                                                                                                                                                   |
 | `gitguard-cli`           | 参数校验、读取 stdin、逐行解析 ref、按仓库 id / 路径 / 全局开关判定、选择通道、确认后重新校验 ref、写审计事件、退出码映射（bin：`gitguard`）                                                                                                                                                                                                                      |
 | `apps/desktop/src-tauri` | `AppState`（配置 + 待确认请求 + IPC 错误 + 审计路径）、IPC 服务端、Tauri commands（含审计读取与诊断导出）、原生菜单构建；确认时只回 `Confirmed`，不执行 Git                                                                                                                                                                                                       |
 | `apps/desktop/src`       | Vue 界面、页面导航与 i18n 语言包、状态码到文案的映射、`components/ui` 公共展示组件；只做展示与交互                                                                                                                                                                                                                                                                |
@@ -173,15 +173,16 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 
 ## 审计与诊断
 
-- 写入方：推送确认事件只由 `gitguard-cli` 写（一次推送的请求与结果都在同一进程里），桌面端只提供读取命令（`get_audit_log`、`build_diagnostics`、`export_diagnostics`），不补写推送结果，避免同一次推送出现两条矛盾的记录。身份与绑定变更事件由桌面端在命令成功后由状态层写入同一个 `audit.jsonl`（`append_identity_event_to`）；写失败只 `eprintln` 一行，不改变命令结果，也不参与任何放行判断。
+- 写入方：推送确认事件只由 `gitguard-cli` 写（一次推送的请求与结果都在同一进程里），桌面端只提供读取命令（`get_audit_log`、`build_diagnostics`、`export_diagnostics`），不补写推送结果，避免同一次推送出现两条矛盾的记录。身份与绑定变更事件、配置变更事件由桌面端在命令成功后由状态层写入同一个 `audit.jsonl`（`append_identity_event_to` / `append_config_event_to`）；写失败只 `eprintln` 一行，不改变命令结果，也不参与任何放行判断。
 - 事件类型（`AuditEventKind`）：`request_created`、`confirmed`、`cancelled`、`timeout`、`failure`；结果（`AuditResult`）：`pending`、`allowed`、`rejected`；通道（`AuditChannel`）：`terminal`、`desktop`。
 - 字段：`timestamp_epoch_secs`、`event`、`result`、`reason_code`、`channel`、`repository_path`、`repository_id`（可选）、`remote_name`、`remote_url`、`request_id`（可选）、`ref_count`。原因码是稳定契约（见 `gitguard_audit::reason`），文案可变，界面与程序只依赖这些字符串。
 - 身份与绑定变更事件（`IdentityAuditEvent`）：同一文件的另一种行形状，靠 `line_kind: "identity"` 区分；字段为 `timestamp_epoch_secs`、`action`（`identity_created` / `identity_updated` / `identity_removed` / `identity_enabled` / `identity_disabled` / `identity_denied` / `identity_undenied` / `identity_default_changed` / `repository_bound` / `repository_unbound`）、`result_code`（如 `ok`、`identity_in_use`）与可选的 `target_label` / `target_id` / `repository_id`。文本字段写入前同样过 `redact_field`。审计页按行形状分派；旧文件没有这类行时读为空列表，不推断成「没做过变更」。
+- 配置变更事件（`ConfigAuditEvent`）：第三种行形状，带 `line_kind: "config"`；字段为 `timestamp_epoch_secs`、`action`（`repository_protection_changed` / `unregistered_protection_changed` / `emergency_push_changed` / `confirmation_timeout_changed` / `branch_rules_changed`）、`result_code`（当前恒为 `ok`）与可选的 `target_label` / `target_id` / `repository_id`。只记录「哪个配置被改过」，不记录开关新状态、超时秒数、规则模式与决策；涉及仓库的两类动作带仓库规范路径与 id，其余三类没有 target。读取端按 `line_kind` 三分派，保留清理对三类行统一按时间戳处理。
 - 存储：`<配置目录>/audit.jsonl`，一行一个事件，追加写，Unix 权限 `0600`。保留 30 天 / 2000 条，写完后清理一次；清理用「同目录临时文件 + rename」，没有需要删除的内容时不重写。读取只取尾部 8 MiB，丢弃截断出来的半行，坏行只计数。
 - 脱敏：所有写入与渲染字段都经过 `gitguard_audit` 的 `redact_url` / `redact_secrets` / `sanitize_text`；终端确认界面复用同一套函数，不再各自实现一份规则。
 - 失败处理：追加写或保留清理失败只往 `stderr` 写一行提示，`Outcome` 与退出码保持不变；审计不是安全边界，绝不把「写不成审计」当成拒绝或放行的理由。
 - 诊断摘要：`DiagnosticReport::render` 输出稳定 `key: value` 文本（应用版本、平台、配置 / 审计路径、配置与 IPC 错误码、仓库计数、最近 10 条事件、前端最近一次错误码）。导出写入 `<配置目录>/diagnostics-<毫秒时间戳>.txt`，目标已存在时拒绝覆盖。
-- 边界：审计文件可被本机用户修改，不构成防篡改凭证；界面内容不代替 Git 的推送记录。审计覆盖推送确认与身份/绑定变更，不记录其它配置项（仓库开关、分支规则、超时等）的变更历史。
+- 边界：审计文件可被本机用户修改，不构成防篡改凭证；界面内容不代替 Git 的推送记录。审计覆盖推送确认、身份/绑定变更，以及仓库开关、未登记仓库默认、分支规则、确认超时与紧急开关的变更动作（不含具体取值）；Hook 安装/卸载仍不记录。审计本身不构成防篡改凭证。
 
 ## 配置文件与运行文件
 

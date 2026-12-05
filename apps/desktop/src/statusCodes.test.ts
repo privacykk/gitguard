@@ -5,6 +5,7 @@ import {
   AUDIT_REASON_CODES,
   AUDIT_RESULT_CODES,
   COMMAND_ERROR_CODES,
+  CONFIG_AUDIT_ACTION_CODES,
   HOOK_STATUS_CODES,
   commandErrorCode,
   isCommandErrorCode,
@@ -16,6 +17,8 @@ import {
   toAuditResultTone,
   toCommandErrorHintKey,
   toCommandErrorMessageKey,
+  toConfigAuditActionMessageKey,
+  toConfigAuditActionTone,
   toHookStatusMessageKey,
 } from "./statusCodes";
 
@@ -94,6 +97,22 @@ describe("audit codes", () => {
     expect(reasonKeys.every((key) => key.startsWith("audit.reasons."))).toBe(
       true,
     );
+  });
+
+  it("maps configuration change actions without inferring an unknown one", () => {
+    const keys = CONFIG_AUDIT_ACTION_CODES.map(toConfigAuditActionMessageKey);
+    expect(new Set(keys).size).toBe(CONFIG_AUDIT_ACTION_CODES.length);
+    expect(keys.every((key) => key.startsWith("audit.configActions."))).toBe(
+      true,
+    );
+    expect(toConfigAuditActionMessageKey("config_teleported")).toBe(
+      "audit.configActions.unknown",
+    );
+
+    // 紧急禁用直接改变放行判定，用警示色；其余只提示配置变化。
+    expect(toConfigAuditActionTone("emergency_push_changed")).toBe("warning");
+    expect(toConfigAuditActionTone("branch_rules_changed")).toBe("info");
+    expect(toConfigAuditActionTone("config_teleported")).toBe("info");
   });
 
   it("never infers an allowed result from an unknown code", () => {

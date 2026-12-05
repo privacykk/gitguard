@@ -488,7 +488,7 @@ UNF 全部                       多数依赖 M8 或设计裁定，见 §5 依�
 | UNF-17 | gitguard-ipc | IPC 身份认证与请求签名 | 未实现：仅靠 socket 文件权限（SECURITY:40 已列削弱点；BUG-18 先行收敛） | 需裁定方案 |
 | UNF-18 | gitguard-hook | 脚本正文字节摘要级完整性校验 | 未实现：仅结构校验（BUG-04 先行加严结构校验） | 需裁定哈希存储位置 |
 | UNF-19 | gitguard-audit | 审计防篡改 | 未实现：SECURITY:50 声明非防篡改凭证 | 需裁定 |
-| UNF-20 | gitguard-audit | 除身份/绑定以外的配置变更记录（仓库开关/分支规则/超时/Hook 安装卸载） | 未实现：事件模型为 5 种推送事件 + 10 种身份/绑定动作（含禁止清单，见 OPT-03）；仓库开关、分支规则、超时、Hook 安装卸载仍不记录 | 可参照 OPT-03 的模式先行立项 |
+| UNF-20 | gitguard-audit | 除身份/绑定以外的配置变更记录（仓库开关/分支规则/超时/Hook 安装卸载） | **部分完成**（§12）：独立的 `line_kind: "config"` 事件族已记录仓库开关、未登记仓库默认、分支规则、确认超时与紧急开关的动作（不记取值）；Hook 安装/卸载与取值记录仍未实现 | 可参照 §12 的模式继续扩展 |
 | UNF-21 | gitguard-cli | 策略直接 `Deny` 不写审计 | 现状限制：审计上下文在 `evaluate_push` 返回 RequireConfirmation 后才创建（cli:274 先 return）；SECURITY:50 已声明 | **需裁定是否立项** |
 
 ### UNF-G 文档自述的未验收项（信息架构 §10，人工验收）
@@ -717,3 +717,15 @@ pnpm test:frontend                                                      EXIT 0�
 - **改动**：`gitguard_audit::IdentityAuditAction` 增加 `IdentityDenied` / `IdentityUndenied`（`as_str` 为 `identity_denied` / `identity_undenied`）；桌面端 `set_identity_denied` 在 persist 成功后按既有 `record_identity_event` 约定写一行（失败只 stderr，不改变命令结果）；前端 `IDENTITY_AUDIT_ACTION_CODES` 与 `toIdentityAuditActionTone`（禁止用警示色）、`zh-CN` / `en-US` 文案、`docs/ARCHITECTURE.md` 动作码表同步。
 - **测试**：`cargo test -p gitguard-audit -p gitguard-desktop`（身份事件测试追加禁止与解禁两条并断言可解析）、`pnpm test:frontend`（动作码表与文案联动）。
 - **边界**：只记录「禁止 / 解禁」这一动作本身，不记录推送结果；审计仍然不是防篡改凭证，也不参与任何放行判断。
+
+
+---
+
+## 12. UNF-20 配置变更审计（2026-12-05，两类代理并行）
+
+- **设计**：没有把配置变更塞进 `IdentityAuditAction`，而是新增第三种行形状 `line_kind: "config"`（`ConfigAuditEvent` / `ConfigAuditAction`），与推送事件（无标记）、身份事件（`line_kind: "identity"`）并列。读取端 `parse_line` 三分派，`AuditTail.config_events` 独立限流；保留清理显式识别 config 行，避免被当坏行删掉。
+- **动作码**：`repository_protection_changed`、`unregistered_protection_changed`、`emergency_push_changed`、`confirmation_timeout_changed`、`branch_rules_changed`。
+- **写入点**：桌面端 `record_config_event`，五个命令在 persist 成功后各写一行（失败只 `warn_line`）；涉及仓库的两类带规范路径 + repository_id，其余无 target。未知 id / 非法超时 / 写盘失败都不写事件。
+- **边界**：只记「哪个配置变了」，不记开关新状态、超时秒数、规则模式与决策；`result_code` 当前恒为 `ok`；诊断摘要仍只统计推送事件；旧审计文件无 config 行时读为空列表，旧版桌面端读新文件会把 config 行计入 `skippedLines`（只计数，不影响放行）。
+- **前端**：`CONFIG_AUDIT_ACTION_CODES`、`toConfigAuditActionMessageKey` / `toConfigAuditActionTone`（`emergency_push_changed` 用 warning）、`audit.configActions.*` 双语文案、审计页独立「配置变更」区块（`data-audit-config-event`）、`configEvents` 形状校验（缺省按空数组，显式 `null` 或未知动作拒绝整页）。
+- **验证**：`cargo test -p gitguard-audit -p gitguard-desktop`（audit 45 / desktop 43）、`pnpm type-check` / `pnpm test:frontend`（112 用例）全部通过；全量门禁 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace`（301 用例）/ `pnpm lint` / `pnpm build` 均为 0。

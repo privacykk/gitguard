@@ -351,6 +351,11 @@ const enUS = {
       "The desktop app writes these events when the configuration changes; they share one file with push events and only record what changed, never an allow decision.",
     identityEventsEmpty: "No identity or binding changes yet.",
     identityResultOk: "Succeeded",
+    configEventsTitle: "Configuration changes",
+    configEventsHint:
+      "The desktop app writes these events after a configuration change is saved: repository switches, branch rules, the timeout and the emergency switch. They only record which setting changed, never the new value, and never justify an allow decision.",
+    configEventsEmpty: "No configuration changes yet.",
+    configResultOk: "Succeeded",
     emptyTitle: "No audit events yet",
     emptyBody:
       "Run a git push that requires confirmation on this machine and the request and result appear here.",
@@ -365,6 +370,7 @@ const enUS = {
       request: "Request ID",
       refs: "Refs",
       identityTarget: "Target",
+      configTarget: "Target",
     },
     results: {
       pending: "Pending",
@@ -397,6 +403,14 @@ const enUS = {
       repository_bound: "Repository bound",
       repository_unbound: "Repository unbound",
       unknown: "Unknown change",
+    },
+    configActions: {
+      repository_protection_changed: "Repository protection toggled",
+      unregistered_protection_changed: "Unregistered repository policy changed",
+      emergency_push_changed: "Emergency switch toggled",
+      confirmation_timeout_changed: "Confirmation timeout changed",
+      branch_rules_changed: "Branch rules changed",
+      unknown: "Unknown configuration change",
     },
     reasons: {
       confirmation_required: "Confirmation required",

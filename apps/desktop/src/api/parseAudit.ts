@@ -3,9 +3,15 @@ import {
   isAuditChannelCode,
   isAuditEventCode,
   isAuditResultCode,
+  isConfigAuditActionCode,
   isIdentityAuditActionCode,
 } from "../statusCodes";
-import type { AuditEvent, AuditLog, IdentityAuditEvent } from "./shapes";
+import type {
+  AuditEvent,
+  AuditLog,
+  ConfigAuditEvent,
+  IdentityAuditEvent,
+} from "./shapes";
 
 function parseAuditEvent(value: unknown): AuditEvent | null {
   if (!isRecord(value)) {
@@ -97,6 +103,22 @@ export function parseAuditLog(value: unknown): AuditLog | null {
     identityEvents.push(event);
   }
 
+  // 旧版后端没有 `configEvents`：缺省按空列表处理；显式传 null 或其它类型
+  // 仍属于形状不对，整页拒绝，不能把它当成「没有配置变更」。
+  const configEvents: ConfigAuditEvent[] = [];
+  const rawConfigEvents =
+    value.configEvents === undefined ? [] : value.configEvents;
+  if (!Array.isArray(rawConfigEvents)) {
+    return null;
+  }
+  for (const entry of rawConfigEvents) {
+    const event = parseConfigAuditEvent(entry);
+    if (event === null) {
+      return null;
+    }
+    configEvents.push(event);
+  }
+
   const loadError = readOptionalString(value, "loadError");
   const configError = readOptionalString(value, "configError");
   const ipcError = readOptionalString(value, "ipcError");
@@ -110,11 +132,42 @@ export function parseAuditLog(value: unknown): AuditLog | null {
     maxEntries,
     events,
     identityEvents,
+    configEvents,
     skippedLines,
     truncated,
     loadError: loadError.value,
     configError: configError.value,
     ipcError: ipcError.value,
+  };
+}
+
+function parseConfigAuditEvent(value: unknown): ConfigAuditEvent | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { timestampEpochSecs, timestamp, action, resultCode } = value;
+  if (
+    typeof timestampEpochSecs !== "number" ||
+    typeof timestamp !== "string" ||
+    !isConfigAuditActionCode(action) ||
+    typeof resultCode !== "string"
+  ) {
+    return null;
+  }
+  const targetLabel = readOptionalString(value, "targetLabel");
+  const targetId = readOptionalString(value, "targetId");
+  const repositoryId = readOptionalString(value, "repositoryId");
+  if (!targetLabel.valid || !targetId.valid || !repositoryId.valid) {
+    return null;
+  }
+  return {
+    timestampEpochSecs,
+    timestamp,
+    action,
+    resultCode,
+    targetLabel: targetLabel.value,
+    targetId: targetId.value,
+    repositoryId: repositoryId.value,
   };
 }
 

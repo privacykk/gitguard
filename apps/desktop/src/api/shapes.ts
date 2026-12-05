@@ -3,6 +3,7 @@ import type {
   AuditEventCode,
   AuditResultCode,
   BindingModeCode,
+  ConfigAuditActionCode,
   IdentityAuditActionCode,
   IdentityConfigStatusCode,
   IdentityStatusCode,
@@ -178,6 +179,21 @@ export interface IdentityAuditEvent {
   repositoryId: string | null;
 }
 
+/** 单条配置变更事件；由桌面端写入，与推送事件共用同一个文件。 */
+export interface ConfigAuditEvent {
+  timestampEpochSecs: number;
+  /** 与时间戳等价的 UTC 文本，由 Rust 侧格式化。 */
+  timestamp: string;
+  /** 动作稳定码（`repository_protection_changed` / `branch_rules_changed` 等）。 */
+  action: ConfigAuditActionCode;
+  /** 结果稳定码；成功为 `ok`。 */
+  resultCode: string;
+  /** 展示名（写入时已脱敏）；不针对某个对象时为空。 */
+  targetLabel: string | null;
+  targetId: string | null;
+  repositoryId: string | null;
+}
+
 /** 审计页需要的全部数据；事件按「新 → 旧」排列。 */
 export interface AuditLog {
   path: string;
@@ -192,6 +208,12 @@ export interface AuditLog {
   ipcError: string | null;
   /** 身份 / 绑定变更事件（同样按「新 → 旧」排列）。 */
   identityEvents: IdentityAuditEvent[];
+  /**
+   * 配置变更事件（同样按「新 → 旧」排列）。
+   *
+   * 旧版后端不返回这个字段，解析时按空列表处理。
+   */
+  configEvents: ConfigAuditEvent[];
 }
 
 /** 一组 `user.name` / `user.email` 值（预期或实际）。 */

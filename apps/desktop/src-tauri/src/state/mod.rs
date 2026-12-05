@@ -65,6 +65,9 @@ pub(crate) fn now_epoch_secs() -> u64 {
 /// 身份审计事件的结果稳定码：命令成功。
 pub(crate) const IDENTITY_RESULT_OK: &str = "ok";
 
+/// 配置变更审计事件的结果稳定码：命令成功。
+pub(crate) const CONFIG_RESULT_OK: &str = "ok";
+
 impl AppState {
     /// 从磁盘加载配置；读取失败时使用默认值并记录错误码，
     /// 之后所有写操作都会拒绝，避免覆盖用户文件。
@@ -164,8 +167,9 @@ impl AppState {
     /// 读取审计文件并整理成审计页数据。
     ///
     /// 推送事件只读不写：它们由 CLI 在推送时写入，这里再写会造成同一次推送出现
-    /// 两条互相矛盾的记录（身份变更事件则只由这里写入）。读取失败只返回错误码，
-    /// 界面提示「暂不可用」，不影响任何推送判断，也绝不把「读不到」当成「没有发生过推送」。
+    /// 两条互相矛盾的记录（身份变更与配置变更事件则只由这里写入）。读取失败只返回
+    /// 错误码，界面提示「暂不可用」，不影响任何推送判断，也绝不把「读不到」当成
+    /// 「没有发生过推送」。
     pub(crate) fn audit_log(&self) -> AuditLogView {
         let (config_error, ipc_error) = {
             let configuration = lock(&self.configuration);
@@ -174,6 +178,7 @@ impl AppState {
 
         let mut events = Vec::new();
         let mut identity_events = Vec::new();
+        let mut config_events = Vec::new();
         let mut skipped_lines = 0;
         let mut truncated = false;
         let mut load_error = None;
@@ -192,6 +197,12 @@ impl AppState {
                     .iter()
                     .rev()
                     .map(IdentityAuditEventView::from_event)
+                    .collect();
+                config_events = tail
+                    .config_events
+                    .iter()
+                    .rev()
+                    .map(ConfigAuditEventView::from_event)
                     .collect();
                 skipped_lines = tail.skipped_lines;
                 truncated = tail.truncated;
@@ -216,6 +227,7 @@ impl AppState {
             config_error,
             ipc_error,
             identity_events,
+            config_events,
         }
     }
 
@@ -320,6 +332,39 @@ impl AppState {
         if let Err(error) = gitguard_audit::append_identity_event_to(&self.audit_path, &event) {
             warn_line(&format!(
                 "gitguard: could not record an identity audit event: {error}"
+            ));
+            return;
+        }
+        if let Err(error) = gitguard_audit::enforce_retention_at(&self.audit_path, now) {
+            warn_line(&format!(
+                "gitguard: could not apply the audit retention policy: {error}"
+            ));
+        }
+    }
+
+    /// 记录一条配置变更事件（仓库开关、分支规则、超时、紧急禁用）。
+    ///
+    /// 与身份事件同一约定：只在 persist 成功之后调用，写失败只打印一行 stderr，
+    /// 绝不改变已经成功的命令结果。事件只记录「哪个配置变了」，不记录具体取值。
+    pub(crate) fn record_config_event(
+        &self,
+        action: ConfigAuditAction,
+        target_label: Option<&str>,
+        target_id: Option<&str>,
+        repository_id: Option<&str>,
+    ) {
+        let now = now_epoch_secs();
+        let event = gitguard_audit::ConfigAuditEvent::new(
+            now,
+            action,
+            CONFIG_RESULT_OK,
+            target_label,
+            target_id,
+            repository_id,
+        );
+        if let Err(error) = gitguard_audit::append_config_event_to(&self.audit_path, &event) {
+            warn_line(&format!(
+                "gitguard: could not record a configuration audit event: {error}"
             ));
             return;
         }

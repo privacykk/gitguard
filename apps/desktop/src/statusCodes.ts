@@ -439,3 +439,41 @@ export function toIdentityAuditActionTone(value: unknown): StatusTone {
   }
   return "info";
 }
+
+/**
+ * 配置变更事件的动作码（与 `gitguard_audit::ConfigAuditAction` 一致）。
+ *
+ * 这类事件只描述仓库开关、分支规则、超时与紧急禁用怎么变了，
+ * 不记录具体取值，也不参与任何放行判断。
+ */
+export const CONFIG_AUDIT_ACTION_CODES = [
+  "repository_protection_changed",
+  "unregistered_protection_changed",
+  "emergency_push_changed",
+  "confirmation_timeout_changed",
+  "branch_rules_changed",
+] as const;
+
+export type ConfigAuditActionCode =
+  (typeof CONFIG_AUDIT_ACTION_CODES)[number];
+
+export function isConfigAuditActionCode(
+  value: unknown,
+): value is ConfigAuditActionCode {
+  return CONFIG_AUDIT_ACTION_CODES.some((code) => code === value);
+}
+
+/** 配置动作码的文案 key；未知动作不猜含义，也不能被当成“无变更”。 */
+export function toConfigAuditActionMessageKey(value: unknown): string {
+  return isConfigAuditActionCode(value)
+    ? `audit.configActions.${String(value)}`
+    : "audit.configActions.unknown";
+}
+
+/** 配置变更事件的色调：紧急禁用直接改变放行判定，用警示色。 */
+export function toConfigAuditActionTone(value: unknown): StatusTone {
+  if (value === "emergency_push_changed") {
+    return "warning";
+  }
+  return "info";
+}

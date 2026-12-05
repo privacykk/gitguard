@@ -36,7 +36,7 @@ use serde::Serialize;
 
 use gitguard_core::{GitGuardError, Result};
 
-use crate::event::{AuditEvent, IdentityAuditEvent};
+use crate::event::{AuditEvent, ConfigAuditEvent, IdentityAuditEvent};
 
 use read::{parse_line, read_bounded, AuditLine};
 use write::{open_private_append, write_atomic_private};
@@ -98,6 +98,14 @@ pub fn append_event_to(path: &Path, event: &AuditEvent) -> Result<()> {
 /// 与推送事件共用一个 JSONL 文件，靠行上的 `line_kind` 标记区分；
 /// 写入失败同样只向上返回错误，调用方不得因此改变配置结果或退出码。
 pub fn append_identity_event_to(path: &Path, event: &IdentityAuditEvent) -> Result<()> {
+    append_line(path, event)
+}
+
+/// 追加一条配置变更事件（仓库开关、分支规则、超时、紧急禁用）。
+///
+/// 与推送事件、身份事件共用一个 JSONL 文件，靠行上的 `line_kind` 标记区分；
+/// 写入失败同样只向上返回错误，调用方不得因此改变配置结果或退出码。
+pub fn append_config_event_to(path: &Path, event: &ConfigAuditEvent) -> Result<()> {
     append_line(path, event)
 }
 
@@ -170,6 +178,9 @@ pub fn enforce_retention_at(path: &Path, now_epoch_secs: u64) -> Result<()> {
         match parse_line(line) {
             Some(AuditLine::Push(event)) if event.timestamp_epoch_secs >= cutoff => kept.push(line),
             Some(AuditLine::Identity(event)) if event.timestamp_epoch_secs >= cutoff => {
+                kept.push(line)
+            }
+            Some(AuditLine::Config(event)) if event.timestamp_epoch_secs >= cutoff => {
                 kept.push(line)
             }
             _ => removed_any = true,

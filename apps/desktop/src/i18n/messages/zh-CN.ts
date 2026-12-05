@@ -321,6 +321,11 @@ const zhCN = {
       "这类事件由桌面端在修改配置时写入，与推送事件共用同一个文件；只记录配置怎么变了，不构成任何放行依据。",
     identityEventsEmpty: "还没有身份或绑定变更事件。",
     identityResultOk: "成功",
+    configEventsTitle: "配置变更",
+    configEventsHint:
+      "仓库开关、分支规则、超时与紧急禁用的变更由桌面端在写盘成功后写入；只记录哪个配置变了，不记录具体取值，也不构成任何放行依据。",
+    configEventsEmpty: "还没有配置变更事件。",
+    configResultOk: "成功",
     emptyTitle: "还没有审计事件",
     emptyBody: "在本机执行一次需要确认的 git push 后，请求与结果会出现在这里。",
     pathTitle: "审计文件",
@@ -333,6 +338,7 @@ const zhCN = {
       request: "请求 ID",
       refs: "Ref 数",
       identityTarget: "对象",
+      configTarget: "对象",
     },
     results: {
       pending: "等待中",
@@ -365,6 +371,14 @@ const zhCN = {
       repository_bound: "仓库绑定身份",
       repository_unbound: "仓库解除绑定",
       unknown: "未知变更",
+    },
+    configActions: {
+      repository_protection_changed: "切换仓库保护开关",
+      unregistered_protection_changed: "修改未登记仓库策略",
+      emergency_push_changed: "切换紧急禁用",
+      confirmation_timeout_changed: "修改确认超时",
+      branch_rules_changed: "修改分支规则",
+      unknown: "未知配置变更",
     },
     reasons: {
       confirmation_required: "需要二次确认",

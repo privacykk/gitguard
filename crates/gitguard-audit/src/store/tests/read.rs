@@ -4,7 +4,10 @@ use std::io::Write;
 use super::*;
 
 use crate::store::read::{parse_tail, read_bounded};
-use crate::store::{append_event_to, append_identity_event_to, audit_file_path, read_events_from};
+use crate::store::{
+    append_config_event_to, append_event_to, append_identity_event_to, audit_file_path,
+    read_events_from,
+};
 
 #[test]
 fn appending_then_reading_round_trips_events() {
@@ -104,6 +107,69 @@ fn a_line_with_an_unknown_marker_counts_as_malformed() {
     let tail = read_events_from(&path, 10).expect("read audit log");
     assert!(tail.events.is_empty());
     assert_eq!(tail.identity_events, vec![identity]);
+    assert_eq!(tail.skipped_lines, 1);
+}
+
+#[test]
+fn push_identity_and_config_lines_are_dispatched_by_line_kind() {
+    let dir = tempdir();
+    let path = audit_file_path(dir.path());
+    let push = event_at(1_700_000_000, AuditEventKind::Confirmed);
+    let identity = identity_at(1_700_000_001, IdentityAuditAction::IdentityCreated);
+    let config = config_at(1_700_000_002, ConfigAuditAction::ConfirmationTimeoutChanged);
+    append_event_to(&path, &push).expect("append push line");
+    append_identity_event_to(&path, &identity).expect("append identity line");
+    append_config_event_to(&path, &config).expect("append config line");
+
+    let tail = read_events_from(&path, 10).expect("read audit log");
+    assert_eq!(tail.events, vec![push], "配置行不得混进推送事件");
+    assert_eq!(
+        tail.identity_events,
+        vec![identity],
+        "配置行不得混进身份事件"
+    );
+    assert_eq!(tail.config_events, vec![config]);
+    assert_eq!(tail.skipped_lines, 0);
+}
+
+#[test]
+fn config_events_follow_their_own_read_limit() {
+    let dir = tempdir();
+    let path = audit_file_path(dir.path());
+    for index in 0..4 {
+        append_config_event_to(
+            &path,
+            &config_at(
+                1_700_000_000 + index,
+                ConfigAuditAction::EmergencyPushChanged,
+            ),
+        )
+        .expect("append");
+    }
+
+    let tail = read_events_from(&path, 1).expect("read tail");
+    assert_eq!(tail.config_events.len(), 1);
+    assert_eq!(tail.config_events[0].timestamp_epoch_secs, 1_700_000_003);
+}
+
+#[test]
+fn a_config_marker_with_an_unknown_action_counts_as_malformed() {
+    let dir = tempdir();
+    let path = audit_file_path(dir.path());
+    {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)
+            .expect("open audit log");
+        file.write_all(
+            b"{\"line_kind\":\"config\",\"timestamp_epoch_secs\":1,\"action\":\"teleported\",\"result_code\":\"ok\"}\n",
+        )
+        .expect("write unknown config action");
+    }
+
+    let tail = read_events_from(&path, 10).expect("read audit log");
+    assert!(tail.config_events.is_empty());
     assert_eq!(tail.skipped_lines, 1);
 }
 

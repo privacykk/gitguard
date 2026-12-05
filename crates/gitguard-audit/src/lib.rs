@@ -10,8 +10,9 @@
 //!
 //! 推送确认事件只由 CLI 写入（一次推送的请求与结果都在同一个进程里），
 //! 桌面端对这类事件只读，避免同一次推送出现两条互相矛盾的记录。
-//! 身份与仓库绑定变更事件由桌面端写入，与推送事件共用同一个文件，
-//! 靠行上的 `line_kind` 标记区分；这类事件只描述配置变化，不参与任何放行判断。
+//! 身份与仓库绑定变更事件、以及仓库开关 / 分支规则 / 超时 / 紧急禁用的
+//! 配置变更事件都由桌面端写入，与推送事件共用同一个文件，靠行上的
+//! `line_kind` 标记区分；这两类事件只描述配置变化，不参与任何放行判断。
 
 mod diagnostics;
 mod event;
@@ -21,11 +22,12 @@ mod store;
 pub use diagnostics::{export_report, DiagnosticReport};
 pub use event::{
     format_epoch_utc, reason, sanitize_code, AuditChannel, AuditEvent, AuditEventKind, AuditResult,
-    AuditSubject, IdentityAuditAction, IdentityAuditEvent, IDENTITY_LINE_KIND,
+    AuditSubject, ConfigAuditAction, ConfigAuditEvent, IdentityAuditAction, IdentityAuditEvent,
+    CONFIG_LINE_KIND, IDENTITY_LINE_KIND,
 };
 pub use redact::{redact_field, redact_secrets, redact_url, sanitize_text, MAX_FIELD_CHARS};
 pub use store::{
-    append_event_to, append_identity_event_to, audit_file_path, enforce_retention_at,
-    read_events_from, AuditTail, AUDIT_FILE_NAME, MAX_READ_BYTES, MAX_RETENTION_ENTRIES,
-    RETENTION_DAYS,
+    append_config_event_to, append_event_to, append_identity_event_to, audit_file_path,
+    enforce_retention_at, read_events_from, AuditTail, AUDIT_FILE_NAME, MAX_READ_BYTES,
+    MAX_RETENTION_ENTRIES, RETENTION_DAYS,
 };

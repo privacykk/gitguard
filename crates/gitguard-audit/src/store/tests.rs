@@ -5,8 +5,8 @@ mod retention;
 mod write;
 
 use crate::event::{
-    reason, AuditChannel, AuditEvent, AuditEventKind, AuditResult, AuditSubject,
-    IdentityAuditAction, IdentityAuditEvent,
+    reason, AuditChannel, AuditEvent, AuditEventKind, AuditResult, AuditSubject, ConfigAuditAction,
+    ConfigAuditEvent, IdentityAuditAction, IdentityAuditEvent,
 };
 
 fn tempdir() -> tempfile::TempDir {
@@ -31,6 +31,17 @@ fn identity_at(timestamp_epoch_secs: u64, action: IdentityAuditAction) -> Identi
         "ok",
         Some("工作邮箱"),
         Some("identity-1"),
+        Some("repository-1"),
+    )
+}
+
+fn config_at(timestamp_epoch_secs: u64, action: ConfigAuditAction) -> ConfigAuditEvent {
+    ConfigAuditEvent::new(
+        timestamp_epoch_secs,
+        action,
+        "ok",
+        Some("/tmp/repo"),
+        Some("repository-1"),
         Some("repository-1"),
     )
 }

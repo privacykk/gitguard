@@ -113,28 +113,42 @@ impl AppState {
     }
 
     /// 切换某个仓库的推送保护开关。
+    ///
+    /// 写盘成功后往审计里记一行 `repository_protection_changed`（只记哪个
+    /// 仓库变了，不记开关的新取值）；未知 id 在写盘前就失败，不写事件。
     pub(crate) fn set_protection(
         &self,
         repository_id: &str,
         enabled: bool,
     ) -> std::result::Result<(), CommandError> {
         let mut configuration = lock(&self.configuration);
-        let repo = configuration
+        let (canonical_path, repo) = configuration
             .config
             .repositories
             .iter_mut()
             .find(|repo| repo.repository_id == repository_id)
+            .map(|repo| (repo.canonical_path.clone(), repo))
             .ok_or_else(|| command_error(ERROR_REPOSITORY_NOT_FOUND))?;
         repo.push_confirmation_enabled = enabled;
         self.persist_command(
             &configuration,
             "could not save the repository protection switch",
-        )
+        )?;
+        drop(configuration);
+
+        self.record_config_event(
+            ConfigAuditAction::RepositoryProtectionChanged,
+            Some(&canonical_path),
+            Some(repository_id),
+            Some(repository_id),
+        );
+        Ok(())
     }
 
     /// 修改「未登记的仓库是否需要推送确认」。
     ///
     /// 只影响未登记仓库；已登记仓库的开关不会被批量改写。
+    /// 写盘成功后记一行 `unregistered_protection_changed`（无 target）。
     pub(crate) fn set_unregistered_protection(
         &self,
         enabled: bool,
@@ -147,13 +161,29 @@ impl AppState {
         self.persist_command(
             &configuration,
             "could not save the unregistered repository setting",
-        )
+        )?;
+        drop(configuration);
+
+        self.record_config_event(
+            ConfigAuditAction::UnregisteredProtectionChanged,
+            None,
+            None,
+            None,
+        );
+        Ok(())
     }
 
     /// 开关紧急禁用：开启后策略层会拒绝所有 push。
+    ///
+    /// 这个开关直接改变放行判定，写盘成功后记一行 `emergency_push_changed`；
+    /// 事件只记「被改过」，具体取值不落审计。
     pub(crate) fn set_emergency(&self, enabled: bool) -> std::result::Result<(), CommandError> {
         let mut configuration = lock(&self.configuration);
         configuration.config.global.emergency_push_disabled = enabled;
-        self.persist_command(&configuration, "could not save the emergency switch")
+        self.persist_command(&configuration, "could not save the emergency switch")?;
+        drop(configuration);
+
+        self.record_config_event(ConfigAuditAction::EmergencyPushChanged, None, None, None);
+        Ok(())
     }
 }

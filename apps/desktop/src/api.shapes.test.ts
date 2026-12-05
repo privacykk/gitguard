@@ -112,6 +112,17 @@ function validAuditLog() {
         repositoryId: null,
       },
     ],
+    configEvents: [
+      {
+        timestampEpochSecs: 1_790_000_300,
+        timestamp: "2026-09-21T14:20:00Z",
+        action: "emergency_push_changed",
+        resultCode: "ok",
+        targetLabel: null,
+        targetId: null,
+        repositoryId: null,
+      },
+    ],
     skippedLines: 0,
     truncated: false,
     loadError: null,
@@ -196,6 +207,28 @@ describe("parseAuditLog", () => {
     const withoutIdentityEvents = validAuditLog();
     delete (withoutIdentityEvents as Record<string, unknown>).identityEvents;
     expect(parseAuditLog(withoutIdentityEvents)).toBeNull();
+  });
+
+  it("parses configuration change events and defaults missing ones to empty", () => {
+    const parsed = parseAuditLog(validAuditLog());
+
+    expect(parsed?.configEvents).toHaveLength(1);
+    expect(parsed?.configEvents[0]?.action).toBe("emergency_push_changed");
+    expect(parsed?.configEvents[0]?.targetLabel).toBeNull();
+
+    const unknownAction = validAuditLog();
+    unknownAction.configEvents[0].action = "config_pushed";
+    expect(parseAuditLog(unknownAction)).toBeNull();
+
+    // 旧版后端不返回这个字段：按空列表处理，推送事件仍然可读。
+    const withoutConfigEvents = validAuditLog();
+    delete (withoutConfigEvents as Record<string, unknown>).configEvents;
+    expect(parseAuditLog(withoutConfigEvents)?.configEvents).toEqual([]);
+
+    // 显式传 null 属于形状不对，不能当成「没有配置变更」。
+    const nullConfigEvents = validAuditLog();
+    (nullConfigEvents as Record<string, unknown>).configEvents = null;
+    expect(parseAuditLog(nullConfigEvents)).toBeNull();
   });
 });
 

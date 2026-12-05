@@ -85,6 +85,7 @@ export const AUDIT_LOG = {
   maxEntries: 2000,
   events: [AUDIT_EVENT],
   identityEvents: [],
+  configEvents: [],
   skippedLines: 1,
   truncated: false,
   loadError: null,

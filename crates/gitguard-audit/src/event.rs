@@ -1,4 +1,4 @@
-//! 审计事件模型：一次推送确认从创建到结果的全部记录。
+//! 审计事件模型：推送确认、身份/绑定变更与配置变更的事件定义。
 //!
 //! 字段全部是普通字符串与枚举，写入前统一经过 [`crate::redact`] 脱敏。
 //! 事件只描述「发生了什么」，不参与任何放行判断；审计缺失或损坏时，
@@ -314,6 +314,95 @@ impl IdentityAuditEvent {
     }
 }
 
+/// 配置变更事件的动作类型。
+///
+/// 与 [`IdentityAuditAction`] 分开：身份事件回答「谁可以推送」，
+/// 这里的动作只回答「开关、分支规则与超时怎么变了」。两者共用同一个
+/// JSONL 文件，靠行上的 `line_kind` 区分，互不混淆。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigAuditAction {
+    /// 切换了某个仓库的推送保护开关。
+    RepositoryProtectionChanged,
+    /// 修改了「未登记仓库是否需要推送确认」。
+    UnregisteredProtectionChanged,
+    /// 切换了紧急禁用开关（开启后策略层拒绝所有 push）。
+    EmergencyPushChanged,
+    /// 修改了确认超时时间。
+    ConfirmationTimeoutChanged,
+    /// 整体替换了某个仓库的分支规则。
+    BranchRulesChanged,
+}
+
+impl ConfigAuditAction {
+    /// 稳定的字符串形式，界面与诊断只依赖这些字符串。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RepositoryProtectionChanged => "repository_protection_changed",
+            Self::UnregisteredProtectionChanged => "unregistered_protection_changed",
+            Self::EmergencyPushChanged => "emergency_push_changed",
+            Self::ConfirmationTimeoutChanged => "confirmation_timeout_changed",
+            Self::BranchRulesChanged => "branch_rules_changed",
+        }
+    }
+}
+
+/// 配置变更行上的固定类型标记；读取端靠它区分推送、身份与配置事件。
+pub const CONFIG_LINE_KIND: &str = "config";
+
+/// 一条配置变更事件，对应 `audit.jsonl` 里带 `line_kind: "config"` 的一行。
+///
+/// 只记录「哪个开关 / 规则被改了」，不记录具体取值（例如超时秒数、规则的
+/// 具体模式与决策），也不写 Token、私钥或含凭据的 URL；`target_label`、
+/// `target_id` 与 `repository_id` 写入前都脱敏。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigAuditEvent {
+    /// 行类型标记，固定为 [`CONFIG_LINE_KIND`]。
+    pub line_kind: String,
+    /// 事件时间（Unix epoch 秒）。
+    pub timestamp_epoch_secs: u64,
+    /// 动作类型。
+    pub action: ConfigAuditAction,
+    /// 结果稳定码（成功为 `ok`）。
+    pub result_code: String,
+    /// 操作对象的展示名（如仓库规范路径，已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_label: Option<String>,
+    /// 操作对象的 id（如仓库 id，已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    /// 涉及的仓库 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+}
+
+impl ConfigAuditEvent {
+    /// 构造一条配置变更事件；文本字段在构造时完成脱敏，结果码走白名单收窄。
+    pub fn new(
+        timestamp_epoch_secs: u64,
+        action: ConfigAuditAction,
+        result_code: &str,
+        target_label: Option<&str>,
+        target_id: Option<&str>,
+        repository_id: Option<&str>,
+    ) -> Self {
+        Self {
+            line_kind: CONFIG_LINE_KIND.to_string(),
+            timestamp_epoch_secs,
+            action,
+            result_code: sanitize_code(result_code),
+            target_label: target_label.map(redact_field),
+            target_id: target_id.map(redact_field),
+            repository_id: repository_id.map(redact_field),
+        }
+    }
+
+    /// 是否为配置行；解析失败或标记不匹配时读取端会把它计入坏行。
+    pub fn is_config_line(&self) -> bool {
+        self.line_kind == CONFIG_LINE_KIND
+    }
+}
+
 /// 把 Unix 时间戳格式化成 UTC 文本（`2026-10-25T09:30:00Z`）。
 ///
 /// 只用于展示，不依赖时区库；时间戳异常大时按 0 处理，避免溢出。
@@ -463,6 +552,77 @@ mod tests {
         assert!(
             serde_json::from_str::<AuditEvent>(&json).is_err(),
             "身份行不能被当成推送行：{json}"
+        );
+    }
+
+    #[test]
+    fn config_events_round_trip_with_a_stable_line_kind_and_action_codes() {
+        let event = ConfigAuditEvent::new(
+            1_700_000_000,
+            ConfigAuditAction::BranchRulesChanged,
+            "ok",
+            Some("/tmp/repo"),
+            Some("repo-1"),
+            Some("repo-1"),
+        );
+        let json = serde_json::to_string(&event).expect("config event should serialize");
+        assert!(
+            json.contains(&format!("\"line_kind\":\"{CONFIG_LINE_KIND}\"")),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"action\":\"branch_rules_changed\""),
+            "{json}"
+        );
+
+        let restored: ConfigAuditEvent =
+            serde_json::from_str(&json).expect("config event should deserialize");
+        assert_eq!(restored, event);
+        assert!(restored.is_config_line());
+    }
+
+    #[test]
+    fn config_action_codes_are_stable() {
+        let codes: Vec<&str> = [
+            ConfigAuditAction::RepositoryProtectionChanged,
+            ConfigAuditAction::UnregisteredProtectionChanged,
+            ConfigAuditAction::EmergencyPushChanged,
+            ConfigAuditAction::ConfirmationTimeoutChanged,
+            ConfigAuditAction::BranchRulesChanged,
+        ]
+        .iter()
+        .map(|action| action.as_str())
+        .collect();
+        assert_eq!(
+            codes,
+            vec![
+                "repository_protection_changed",
+                "unregistered_protection_changed",
+                "emergency_push_changed",
+                "confirmation_timeout_changed",
+                "branch_rules_changed",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_config_line_is_never_readable_as_a_push_or_identity_event() {
+        let json = serde_json::to_string(&ConfigAuditEvent::new(
+            1_700_000_000,
+            ConfigAuditAction::EmergencyPushChanged,
+            "ok",
+            None,
+            None,
+            None,
+        ))
+        .expect("serialize");
+        assert!(
+            serde_json::from_str::<AuditEvent>(&json).is_err(),
+            "配置行不能被当成推送行：{json}"
+        );
+        assert!(
+            serde_json::from_str::<IdentityAuditEvent>(&json).is_err(),
+            "配置行不能被当成身份行：{json}"
         );
     }
 

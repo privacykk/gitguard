@@ -117,3 +117,115 @@ fn export_diagnostics_writes_into_the_config_directory() {
     let text = fs::read_to_string(&path).expect("read exported report");
     assert!(text.starts_with("gitguard diagnostics\n"));
 }
+
+#[test]
+fn configuration_changes_write_one_config_event_per_command() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+    let repo = TestRepo::new();
+    let canonical = repo
+        .root
+        .canonicalize()
+        .expect("canonicalize the test repository");
+    let cli = temp.path().join("gitguard");
+    fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+    let view = state
+        .add_repository(&repo.root, &cli, true)
+        .expect("repository should be added");
+    let repository_id = view.repository_id.clone();
+
+    // 五个命令都在 persist 成功后各写一行；登记仓库本身不属于这批动作。
+    state
+        .set_protection(&repository_id, false)
+        .expect("toggle repository protection");
+    state
+        .set_unregistered_protection(true)
+        .expect("change the unregistered setting");
+    state
+        .set_emergency(true)
+        .expect("enable the emergency switch");
+    state
+        .set_timeout(42)
+        .expect("change the confirmation timeout");
+    state
+        .save_branch_rules(
+            &repository_id,
+            vec![BranchRuleConfig {
+                pattern: "release/**".into(),
+                decision: Decision::Deny,
+            }],
+        )
+        .expect("save branch rules");
+
+    let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit log");
+    assert!(tail.events.is_empty(), "配置变更不得产生推送事件");
+    assert!(tail.identity_events.is_empty(), "配置变更不得混进身份事件");
+    let actions: Vec<&str> = tail
+        .config_events
+        .iter()
+        .map(|event| event.action.as_str())
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            "repository_protection_changed",
+            "unregistered_protection_changed",
+            "emergency_push_changed",
+            "confirmation_timeout_changed",
+            "branch_rules_changed",
+        ]
+    );
+    assert!(
+        tail.config_events
+            .iter()
+            .all(|event| event.result_code == "ok"),
+        "成功命令的事件结果码必须是 ok"
+    );
+    assert_eq!(tail.skipped_lines, 0, "写入的行都应可解析");
+
+    // 只记「哪个配置变了」：涉及仓库的两条带规范路径与 id，其余没有 target。
+    let repo_changes = [&tail.config_events[0], &tail.config_events[4]];
+    for event in repo_changes {
+        assert_eq!(
+            event.target_label.as_deref(),
+            Some(canonical.to_string_lossy().as_ref())
+        );
+        assert_eq!(event.target_id.as_deref(), Some(repository_id.as_str()));
+        assert_eq!(event.repository_id.as_deref(), Some(repository_id.as_str()));
+    }
+    for event in &tail.config_events[1..4] {
+        assert!(event.target_label.is_none());
+        assert!(event.target_id.is_none());
+        assert!(event.repository_id.is_none());
+    }
+
+    // 审计页视图按「新 → 旧」展示，并带上 configEvents 字段给前端校验。
+    let log = state.audit_log();
+    assert_eq!(log.config_events.len(), 5);
+    assert_eq!(
+        log.config_events[0].action, "branch_rules_changed",
+        "最新的配置变更应排在最前"
+    );
+    let json = serde_json::to_value(&log).expect("audit log should serialize");
+    assert!(json.get("configEvents").is_some());
+
+    // 失败的调用（未知仓库 id、非法超时）不得留下事件。
+    assert!(matches!(
+        state.set_protection("ghost", true),
+        Err(error) if error.code == ERROR_REPOSITORY_NOT_FOUND
+    ));
+    assert!(matches!(
+        state.save_branch_rules("ghost", Vec::new()),
+        Err(error) if error.code == ERROR_BRANCH_RULE_INVALID
+    ));
+    assert!(matches!(
+        state.set_timeout(0),
+        Err(error) if error.code == ERROR_INVALID_TIMEOUT
+    ));
+
+    let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit log");
+    assert!(tail.events.is_empty(), "失败的配置变更不得产生推送事件");
+    assert!(tail.identity_events.is_empty());
+    assert_eq!(tail.config_events.len(), 5, "失败的配置变更不得写审计事件");
+    assert_eq!(tail.skipped_lines, 0);
+}

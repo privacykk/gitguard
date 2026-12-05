@@ -9,7 +9,7 @@ use std::path::Path;
 
 use gitguard_core::{GitGuardError, Result};
 
-use crate::event::{AuditEvent, IdentityAuditEvent};
+use crate::event::{AuditEvent, ConfigAuditEvent, IdentityAuditEvent};
 
 use super::MAX_READ_BYTES;
 
@@ -20,6 +20,8 @@ pub struct AuditTail {
     pub events: Vec<AuditEvent>,
     /// 身份 / 绑定变更事件，同样按「旧 → 新」排列。
     pub identity_events: Vec<IdentityAuditEvent>,
+    /// 配置变更事件（仓库开关、分支规则、超时、紧急禁用），同样按「旧 → 新」排列。
+    pub config_events: Vec<ConfigAuditEvent>,
     /// 无法解析的完整行数量（截断出来的半行不计入）。
     pub skipped_lines: usize,
     /// 文件超过读取上限，只读取了尾部。
@@ -48,6 +50,7 @@ pub(super) fn parse_tail(bytes: &[u8], limit: usize, truncated: bool) -> AuditTa
     };
     let mut events = Vec::new();
     let mut identity_events = Vec::new();
+    let mut config_events = Vec::new();
 
     let mut lines = bytes.split(|byte| *byte == b'\n');
     if truncated {
@@ -61,6 +64,7 @@ pub(super) fn parse_tail(bytes: &[u8], limit: usize, truncated: bool) -> AuditTa
         match parse_line(line) {
             Some(AuditLine::Push(event)) => events.push(event),
             Some(AuditLine::Identity(event)) => identity_events.push(event),
+            Some(AuditLine::Config(event)) => config_events.push(event),
             None => tail.skipped_lines += 1,
         }
     }
@@ -71,8 +75,12 @@ pub(super) fn parse_tail(bytes: &[u8], limit: usize, truncated: bool) -> AuditTa
     if identity_events.len() > limit {
         identity_events.drain(0..identity_events.len() - limit);
     }
+    if config_events.len() > limit {
+        config_events.drain(0..config_events.len() - limit);
+    }
     tail.events = events;
     tail.identity_events = identity_events;
+    tail.config_events = config_events;
     tail
 }
 
@@ -82,20 +90,27 @@ pub(super) enum AuditLine {
     Push(AuditEvent),
     /// 身份 / 绑定变更事件（带 `line_kind: "identity"`）。
     Identity(IdentityAuditEvent),
+    /// 配置变更事件（带 `line_kind: "config"`）。
+    Config(ConfigAuditEvent),
 }
 
 /// 解析一行 JSONL。
 ///
-/// 先按推送事件解，不行再按身份事件解；两种都不匹配（或 `line_kind` 不是
-/// 已知标记）都返回 `None` 计入坏行——绝不猜内容。
+/// 先按推送事件解，再按身份事件、最后按配置事件解；都不匹配（或 `line_kind`
+/// 不是已知标记）都返回 `None` 计入坏行——绝不猜内容。
 pub(super) fn parse_line(line: &[u8]) -> Option<AuditLine> {
     let text = std::str::from_utf8(line).ok()?;
     if let Ok(event) = serde_json::from_str::<AuditEvent>(text) {
         return Some(AuditLine::Push(event));
     }
-    let event = serde_json::from_str::<IdentityAuditEvent>(text).ok()?;
-    if event.is_identity_line() {
-        Some(AuditLine::Identity(event))
+    if let Ok(event) = serde_json::from_str::<IdentityAuditEvent>(text) {
+        if event.is_identity_line() {
+            return Some(AuditLine::Identity(event));
+        }
+    }
+    let event = serde_json::from_str::<ConfigAuditEvent>(text).ok()?;
+    if event.is_config_line() {
+        Some(AuditLine::Config(event))
     } else {
         None
     }

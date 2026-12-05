@@ -4,8 +4,8 @@ use std::io::Write;
 use super::*;
 
 use crate::store::{
-    append_event_to, append_identity_event_to, audit_file_path, enforce_retention_at,
-    read_events_from, MAX_RETENTION_ENTRIES, RETENTION_DAYS, SECONDS_PER_DAY,
+    append_config_event_to, append_event_to, append_identity_event_to, audit_file_path,
+    enforce_retention_at, read_events_from, MAX_RETENTION_ENTRIES, RETENTION_DAYS, SECONDS_PER_DAY,
 };
 
 #[test]
@@ -25,6 +25,27 @@ fn retention_keeps_fresh_identity_lines() {
 
     let tail = read_events_from(&path, 10).expect("read after cleanup");
     assert_eq!(tail.identity_events, vec![fresh]);
+}
+
+#[test]
+fn retention_keeps_fresh_config_lines() {
+    // 配置行与推送行共用保留策略；清理时不得把没超期的配置行当坏行删掉。
+    let dir = tempdir();
+    let path = audit_file_path(dir.path());
+    let now = 1_700_000_000;
+    let expired = config_at(
+        now - RETENTION_DAYS * SECONDS_PER_DAY - 1,
+        ConfigAuditAction::RepositoryProtectionChanged,
+    );
+    let fresh = config_at(now, ConfigAuditAction::BranchRulesChanged);
+    append_config_event_to(&path, &expired).expect("append expired");
+    append_config_event_to(&path, &fresh).expect("append fresh");
+
+    enforce_retention_at(&path, now).expect("apply retention");
+
+    let tail = read_events_from(&path, 10).expect("read after cleanup");
+    assert_eq!(tail.config_events, vec![fresh]);
+    assert_eq!(tail.skipped_lines, 0);
 }
 
 #[test]

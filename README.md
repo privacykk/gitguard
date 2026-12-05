@@ -148,8 +148,8 @@ EOF
 
 ## 审计与诊断
 
-- 审计不再只由 CLI 写入：推送确认事件仍由 CLI 写入（进入确认流程时写一条 `request_created`，随后写本次结果 `confirmed` / `cancelled` / `timeout` / `failure`，字段包括时间（Unix 秒）、事件、结果、稳定原因码、确认通道、仓库路径、仓库 id、remote 名称与 URL、`request_id` 与 ref 数量）；身份与仓库绑定的变更事件（`identity_created` / `identity_updated` / `identity_removed` / `identity_enabled` / `identity_disabled` / `identity_denied` / `identity_undenied` / `identity_default_changed` / `repository_bound` / `repository_unbound`）由桌面端在命令成功后写入同一个 `audit.jsonl`，失败只记一行 `stderr` 提示，不改变命令结果。桌面端不补记推送结果，避免同一次推送出现两条互相矛盾的记录。
-- 身份变更事件与推送事件形状不同，审计页按行形状分派；无法解析的行只计入「跳过的行」，不对内容做猜测。
+- 审计不再只由 CLI 写入：推送确认事件仍由 CLI 写入（进入确认流程时写一条 `request_created`，随后写本次结果 `confirmed` / `cancelled` / `timeout` / `failure`，字段包括时间（Unix 秒）、事件、结果、稳定原因码、确认通道、仓库路径、仓库 id、remote 名称与 URL、`request_id` 与 ref 数量）；身份与仓库绑定的变更事件（`identity_created` / `identity_updated` / `identity_removed` / `identity_enabled` / `identity_disabled` / `identity_denied` / `identity_undenied` / `identity_default_changed` / `repository_bound` / `repository_unbound`）由桌面端在命令成功后写入同一个 `audit.jsonl`，失败只记一行 `stderr` 提示，不改变命令结果。仓库开关（`repository_protection_changed`）、未登记仓库默认（`unregistered_protection_changed`）、分支规则（`branch_rules_changed`）、确认超时（`confirmation_timeout_changed`）与紧急开关（`emergency_push_changed`）的变更同样由桌面端在写盘成功后各记一行，只记「哪个配置变了」，不记具体取值（开关的新状态、超时秒数、规则模式与决策都不落审计）；Hook 安装/卸载仍不记录。桌面端不补记推送结果，避免同一次推送出现两条互相矛盾的记录。
+- 推送、身份/绑定与配置变更三类事件形状不同（配置行带 `line_kind: "config"`），审计页按行形状分派；无法解析的行只计入「跳过的行」，不对内容做猜测。
 - 写入前统一脱敏：URL 中的用户名与密码、`access_token` 等敏感查询参数、`KEY=VALUE` 形式的 Token / 密码 / 私钥、常见 Token 前缀（`ghp_`、`xoxb-` 等）以及 PEM 私钥整段都会被替换；控制字符、ANSI 转义与 bidi 控制符替换为空格，单字段截断到 512 字符。
 - 保留策略：最多 30 天 / 2000 条，每次写入后按「同目录临时文件 + rename」清理一次；没有需要删除的内容时不重写文件。
 - 审计写入或清理失败只在 `stderr` 输出一行提示，不改变退出码，也不会把「没写成审计」当成放行或拒绝的理由。
@@ -223,4 +223,4 @@ pnpm package:macos:dmg    # 额外生成 DMG（需要 hdiutil 可用）
 
 模块职责与链路见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)，安全边界见 [SECURITY.md](docs/SECURITY.md)，开发规范见 [CONTRIBUTING.md](docs/CONTRIBUTING.md)。
 
-当前明确未完成：SQLite 与数据模型、系统凭据库、远程认证身份的配置管理与连接测试（本轮只建模引用边界，不读取 Keychain、不做网络探测）、把配置层绑定写入仓库 Git 配置的「应用配置」动作（生效检测只读）、审计的防篡改、Hook 脚本正文的字节摘要级完整性校验（结构级校验已落地：标记行 / 版本行 / 调用行）、同一 remote 配置多个 pushurl 与系统休眠后的请求回收（未验证）、Windows 支持、三平台真实环境验收。以上能力不得由当前 MVP 推断为已经提供；已验证的 Git 边界与异常时序（`pushurl`、URL rewrite、直接 URL、共享 `hooksPath`、worktree、detached HEAD、浅克隆、并发、崩溃断连）见 [SECURITY.md](docs/SECURITY.md) 的当前保证。
+当前明确未完成：SQLite 与数据模型、系统凭据库、远程认证身份的配置管理与连接测试（本轮只建模引用边界，不读取 Keychain、不做网络探测）、把配置层绑定写入仓库 Git 配置的「应用配置」动作（生效检测只读）、审计的防篡改、Hook 安装/卸载的变更记录与配置变更的具体取值记录、Hook 脚本正文的字节摘要级完整性校验（结构级校验已落地：标记行 / 版本行 / 调用行）、系统休眠 / 唤醒的真实环境验收（截止时间已改用墙钟，行为由单测覆盖）、Windows 支持、三平台真实环境验收。以上能力不得由当前 MVP 推断为已经提供；已验证的 Git 边界与异常时序（单 / 多 `pushurl`、URL rewrite、直接 URL、共享 `hooksPath`、worktree、detached HEAD、浅克隆、并发、崩溃断连）见 [SECURITY.md](docs/SECURITY.md) 的当前保证。

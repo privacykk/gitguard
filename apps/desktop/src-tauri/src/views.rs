@@ -125,7 +125,8 @@ pub(crate) struct IdentityView {
 
 /// 审计页需要的全部数据：文件位置、保留策略与实际事件。
 ///
-/// 事件按「新 → 旧」排列，前端直接渲染；审计只由 CLI 写入，这里只读。
+/// 三类事件按「新 → 旧」排列，前端直接渲染：推送事件由 CLI 写入，身份与
+/// 配置变更事件由本进程在写盘成功后写入，这里对推送事件只读。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AuditLogView {
@@ -146,6 +147,8 @@ pub(crate) struct AuditLogView {
     pub(crate) ipc_error: Option<&'static str>,
     /// 身份 / 绑定变更事件（同样按「新 → 旧」排列）。
     pub(crate) identity_events: Vec<IdentityAuditEventView>,
+    /// 配置变更事件（仓库开关、分支规则、超时、紧急禁用；同样按「新 → 旧」排列）。
+    pub(crate) config_events: Vec<ConfigAuditEventView>,
 }
 
 /// 单条身份变更事件的前端形状。
@@ -157,6 +160,23 @@ pub(crate) struct IdentityAuditEventView {
     pub(crate) timestamp_epoch_secs: u64,
     pub(crate) timestamp: String,
     /// 动作稳定码（`identity_created` / `repository_bound` 等）。
+    pub(crate) action: &'static str,
+    pub(crate) result_code: String,
+    pub(crate) target_label: Option<String>,
+    pub(crate) target_id: Option<String>,
+    pub(crate) repository_id: Option<String>,
+}
+
+/// 单条配置变更事件的前端形状。
+///
+/// 只记录「哪个配置变了」：动作码与对象标签已脱敏，具体取值（超时秒数、
+/// 规则模式与决策、开关新状态）不进入审计，也不出现在这个形状里。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConfigAuditEventView {
+    pub(crate) timestamp_epoch_secs: u64,
+    pub(crate) timestamp: String,
+    /// 动作稳定码（`repository_protection_changed` / `branch_rules_changed` 等）。
     pub(crate) action: &'static str,
     pub(crate) result_code: String,
     pub(crate) target_label: Option<String>,
@@ -383,6 +403,21 @@ impl AuditEventView {
             remote_url: event.remote_url.clone(),
             request_id: event.request_id.clone(),
             ref_count: event.ref_count,
+        }
+    }
+}
+
+impl ConfigAuditEventView {
+    /// 把配置变更事件转成前端形状；时区与脱敏已在写入/构造时完成。
+    pub(crate) fn from_event(event: &ConfigAuditEvent) -> Self {
+        Self {
+            timestamp_epoch_secs: event.timestamp_epoch_secs,
+            timestamp: gitguard_audit::format_epoch_utc(event.timestamp_epoch_secs),
+            action: event.action.as_str(),
+            result_code: event.result_code.clone(),
+            target_label: event.target_label.clone(),
+            target_id: event.target_id.clone(),
+            repository_id: event.repository_id.clone(),
         }
     }
 }

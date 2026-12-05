@@ -14,10 +14,10 @@ GitGuard 是本地优先的 Git 推送保护工具。前端为 Vue 3 + TypeScrip
 - 桌面端：Unix Domain Socket IPC 服务、待确认请求列表与提交预览、用户输入 `yes` 后重新校验 ref 并回 `Confirmed`（不执行 Git 命令）、仓库登记与 Hook 安装、超时设置、提交身份登记与仓库绑定、策略录入（紧急禁用 / 禁止身份 / 分支规则 / remote 快照）。
 - 正式策略：`gitguard-policy` 的 `evaluate_push` 按优先级链（紧急禁用 → 记录丢失 → 显式禁止（身份 / 分支）→ 身份无法判断 → 高风险改写与 remote 失效 → 分支规则 → 仓库开关 → 全局默认，冲突 `Deny > RequireConfirmation > Allow`）计算决策与稳定原因码（码表见 `docs/ARCHITECTURE.md`）；CLI 的真实推送判定走此链。
 - `gitguard-hook`：Hook 安装 / 卸载 / 健康检查，外来 Hook 备份为 `pre-push.gitguard-backup` 并链式调用；脚本内带版本标记行，健康检查校验标记行 / 版本行 / CLI 调用行以检测篡改与版本落后（`Outdated` / `Modified`），卸载前做内容级校验。
-- 审计与诊断：`gitguard-audit` 定义推送确认事件、身份/绑定变更事件与统一脱敏，CLI 在推送进程内写入 `<配置目录>/audit.jsonl`（JSONL，保留 30 天 / 2000 条，写入失败只告警），桌面端在身份与绑定变更成功后写同一种行；审计页与诊断摘要只读，提供错误码排查建议以及「复制 / 导出诊断摘要」。
+- 审计与诊断：`gitguard-audit` 定义推送确认事件、身份/绑定变更事件、配置变更事件（仓库开关 / 未登记仓库默认 / 分支规则 / 超时 / 紧急开关，只记动作不记取值）与统一脱敏，CLI 在推送进程内写入 `<配置目录>/audit.jsonl`（JSONL，保留 30 天 / 2000 条，写入失败只告警），桌面端在身份、绑定与上述配置变更成功后写同一种文件；审计页与诊断摘要只读，提供错误码排查建议以及「复制 / 导出诊断摘要」。
 - Rust 单元测试，以及 Unix 上真实执行 `git push` 的集成测试。
 
-**尚不存在**：SQLite 与数据模型、一次性批准之外的授权模型、系统凭据库、远程认证身份的配置管理与连接测试、把配置层绑定写入仓库 Git 配置的「应用配置」动作、审计的防篡改、除身份/绑定以外的配置变更记录、Hook 脚本正文的字节哈希（完整性靠结构校验，非哈希）、跨平台（Windows）实现、三平台真实环境验收。
+**尚不存在**：SQLite 与数据模型、一次性批准之外的授权模型、系统凭据库、远程认证身份的配置管理与连接测试、把配置层绑定写入仓库 Git 配置的「应用配置」动作、审计的防篡改、Hook 安装/卸载的变更记录与配置变更的具体取值记录、Hook 脚本正文的字节哈希（完整性靠结构校验，非哈希）、跨平台（Windows）实现、三平台真实环境验收。
 
 因此：
 
@@ -43,7 +43,7 @@ GitGuard 是本地优先的 Git 推送保护工具。前端为 Vue 3 + TypeScrip
 | `crates/gitguard-ipc`      | Unix Domain Socket 的 JSON 传输层、超时与 socket 目录权限（`0700`）/ 文件权限（`0600`），不做策略                                                                                                                                                                                                                                |
 | `crates/gitguard-hook`     | `pre-push` Hook 安装/卸载/健康检查与备份链式调用；把仓库 id 与版本标记写入脚本（id 必须是合法 UUID，与 CLI 同一解析器），校验标记/版本/调用行检测篡改与落后，卸载前内容级校验，不判断是否推送                                                                                                                            |
 | `crates/gitguard-cli`      | 参数校验（`--repository-id` / `--policy`）、完整读取 stdin、逐行解析 ref、调用 `gitguard-policy` 判定、选择通道、写审计事件（失败只告警）、`stderr` 输出统一走 `gitguard-audit::redact_field` 脱敏、退出码映射（`gitguard`）                                                                             |
-| `crates/gitguard-audit`    | 审计事件模型（推送确认事件与身份/绑定变更事件）与原因码、统一脱敏（URL / Token / 私钥 / 控制字符）、JSONL 追加与保留清理、诊断摘要渲染与导出；不做策略、不执行 Git                                                                                                                                       |
+| `crates/gitguard-audit`    | 审计事件模型（推送确认、身份/绑定变更与配置变更事件）与原因码、统一脱敏（URL / Token / 私钥 / 控制字符）、JSONL 追加与保留清理、诊断摘要渲染与导出；不做策略、不执行 Git                                                                                                                                       |
 | `crates/gitguard-git`      | 仓库根路径、Hook 目录、提交列表、ref 预校验、祖先关系判断，以及只读地取生效 `user.name` / `user.email` 与来源层、remote 的 fetch / push URL（`Command` 参数数组，不执行 push，不写 Git 配置，不做网络探测，不做策略）                                                                                    |
 | `apps/desktop/src`         | Vue 界面、侧边栏页面导航（`navigation.ts`）、i18n 语言包、状态码映射与返回值形状校验、`components/ui` 公共展示组件，只展示状态，不做策略判断                                                                                                                                                             |
 | `apps/desktop/src-tauri`   | `AppState`（含审计路径）、IPC 服务端、Tauri commands（含 `get_audit_log` / `build_diagnostics` / `export_diagnostics`）、原生菜单构建（`menu.rs`）；确认时只回 `Confirmed`，不执行 Git                                                                                                                   |
@@ -107,7 +107,7 @@ gitguard-cli ⇄ Unix Domain Socket ⇄ Tauri commands
 - `gitguard-cli` 的终端界面：交互只读写 `/dev/tty`（Hook stdin 已被 Git 占用），渲染前必须过滤控制字符、ANSI 与 bidi 控制符并脱敏 URL 凭据；分页、超时与未知输入都不得被视为确认。
 - `gitguard-git`：只封装 Git 调用（仓库根路径、Hook 目录、提交列表、ref 预校验、祖先关系判断、生效身份配置与 remote fetch/push URL 的读取）；不判断策略，不拼 shell，不执行 push，不写任何 Git 配置，不做网络探测（不跑 `ssh -T` / `git ls-remote`）也不读 Keychain 与凭据文件内容，统一设置 `GIT_TERMINAL_PROMPT=0`，OID 与 ref 先校验再传给 Git；读到的身份环境变量只记「是否设置」，值不进任何输出。
 - `gitguard-ipc`：只搬运请求/响应；通信失败一律返回 `IpcError`，不得把「没有响应」当成确认。socket 放在应用数据目录下专用的 `ipc/` 子目录（`0700`）里，文件权限 `0600`；启动时用一次 `connect` 探测路径占用，有实例在监听就拒绝启动而不是删掉对方的 socket。
-- `gitguard-audit`：只定义审计事件、脱敏规则、JSONL 读写与诊断摘要；不判断策略、不执行 Git、不读环境变量。推送确认事件只由 CLI 写入，身份/绑定变更事件只由桌面端在变更成功后写入；桌面端不补写推送记录。写入或保留清理失败只往 `stderr` 记一行，不得改变退出码或命令结果；任何字段在写盘与展示前都必须脱敏，审计缺失、损坏或被改写都不得被当成「已确认」。
+- `gitguard-audit`：只定义审计事件、脱敏规则、JSONL 读写与诊断摘要；不判断策略、不执行 Git、不读环境变量。推送确认事件只由 CLI 写入，身份/绑定变更事件与配置变更事件只由桌面端在变更成功后写入；桌面端不补写推送记录。写入或保留清理失败只往 `stderr` 记一行，不得改变退出码或命令结果；任何字段在写盘与展示前都必须脱敏，审计缺失、损坏或被改写都不得被当成「已确认」。
 - `gitguard-hook`：只管理 Hook 文件；不得覆盖未备份的用户 Hook，不得启动常驻进程；写进脚本的仓库 id 必须校验字符集与长度，不得把未过滤的外部字符串拼进脚本；健康检查与卸载前的内容校验只判结构、不改写脚本。
 - `apps/desktop/src-tauri`：不实现策略，也不执行 Git 命令；确认时先重新校验 ref 再回 `Confirmed`，推送由原 `git push` 完成。原生菜单（`menu.rs`）只做国际化与「设置…」导航，不得新增任何绕开 Hook 的入口。
 - `apps/desktop`：不得实现策略；前端状态、快捷键与隐藏按钮不构成安全控制，放行决定只能来自 Rust。

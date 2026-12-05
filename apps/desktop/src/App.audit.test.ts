@@ -126,6 +126,81 @@ describe("App", () => {
     expect(events[1].text()).toContain(REPOSITORY.repositoryId);
   });
 
+  it("lists configuration change events next to push and identity events", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "get_audit_log"
+        ? Promise.resolve({
+            ...AUDIT_LOG,
+            configEvents: [
+              {
+                timestampEpochSecs: 1_790_000_300,
+                timestamp: "2026-09-21T14:20:00Z",
+                action: "emergency_push_changed",
+                resultCode: "ok",
+                targetLabel: null,
+                targetId: null,
+                repositoryId: null,
+              },
+              {
+                timestampEpochSecs: 1_790_000_400,
+                timestamp: "2026-09-21T14:25:00Z",
+                action: "repository_protection_changed",
+                resultCode: "ok",
+                targetLabel: "/tmp/example",
+                targetId: "repo-1",
+                repositoryId: "repo-1",
+              },
+            ],
+          })
+        : defaultInvoke(command),
+    );
+
+    const app = mountApp();
+    await flushPromises();
+    await openView(app, "audit");
+
+    expect(app.text()).toContain(i18n.global.t("audit.configEventsTitle"));
+    const events = app.findAll("[data-audit-config-event]");
+    expect(events).toHaveLength(2);
+    expect(events[0].text()).toContain(
+      i18n.global.t("audit.configActions.emergency_push_changed"),
+    );
+    expect(events[1].text()).toContain(
+      i18n.global.t("audit.configActions.repository_protection_changed"),
+    );
+    expect(events[1].text()).toContain("/tmp/example");
+    expect(events[1].text()).toContain(REPOSITORY.repositoryId);
+  });
+
+  it("keeps an unknown configuration audit action fail-closed", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "get_audit_log"
+        ? Promise.resolve({
+            ...AUDIT_LOG,
+            configEvents: [
+              {
+                timestampEpochSecs: 1_790_000_300,
+                timestamp: "2026-09-21T14:20:00Z",
+                action: "config_teleported",
+                resultCode: "ok",
+                targetLabel: null,
+                targetId: null,
+                repositoryId: null,
+              },
+            ],
+          })
+        : defaultInvoke(command),
+    );
+
+    const app = mountApp();
+    await flushPromises();
+    await openView(app, "audit");
+
+    // 未知动作码属于形状不合法，整页审计不能被部分渲染。
+    expect(app.text()).toContain(i18n.global.t("errors.internal_error"));
+    expect(app.find("[data-audit-config-event]").exists()).toBe(false);
+  });
+
   it("keeps an unknown identity audit action fail-closed", async () => {
     mocks.invoke.mockImplementation((command: string) =>
       command === "get_audit_log"

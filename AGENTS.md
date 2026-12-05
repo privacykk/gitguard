@@ -48,6 +48,7 @@ GitGuard 是本地优先的 Git 推送保护工具。前端为 Vue 3 + TypeScrip
 | `apps/desktop/src`         | Vue 界面、侧边栏页面导航（`navigation.ts`）、i18n 语言包、状态码映射与返回值形状校验、`components/ui` 公共展示组件，只展示状态，不做策略判断                                                                                                                                                             |
 | `apps/desktop/src-tauri`   | `AppState`（含审计路径）、IPC 服务端、Tauri commands（含 `get_audit_log` / `build_diagnostics` / `export_diagnostics`）、原生菜单构建（`menu.rs`）；确认时只回 `Confirmed`，不执行 Git                                                                                                                   |
 | `docs/`                    | 架构、安全、开发规范、MVP 路线图与桌面端界面规范                                                                                                                                                                                                                                                         |
+| `scripts/`                 | macOS 本地出包脚本：构建 `.app`、嵌入 `gitguard` CLI 并做 ad-hoc 重签名；不做 Developer ID 签名、公证或正式分发包                                                                                                                                                                                       |
 | `.vscode/settings.json`    | 工作区级编辑器配置：关闭 Vetur 校验与 Prettier 格式化，Vue 语言服务只走 Volar，模板格式只由 ESLint 决定（详见 §6）                                                                                                                                                                                       |
 | `.github/workflows/ci.yml` | 唯一 CI 流水线 |
 
@@ -81,6 +82,7 @@ GitGuard 是本地优先的 Git 推送保护工具。前端为 Vue 3 + TypeScrip
 | 前端类型检查  | `pnpm type-check`（`vue-tsc --noEmit`）                                |
 | 前端测试      | `pnpm test:frontend`（Vitest + jsdom）                                 |
 | 前端生产构建  | `pnpm build`（类型检查 + `vite build`）                                |
+| macOS 本地出包 | `pnpm package:macos`（DMG 用 `pnpm package:macos:dmg`，需 `hdiutil`） |
 | Rust 格式检查 | `cargo fmt --all -- --check`                                           |
 | Rust lint     | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
 | Rust 测试     | `cargo test --workspace`                                               |

@@ -190,6 +190,18 @@ cargo test --workspace
 
 测试不访问真实远端，不读取用户全局或系统 Git 配置（`GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM` 指向 `/dev/null`），也不修改日常仓库。Windows 上 IPC 与 shell Hook 尚未实现，相关集成测试带 `#![cfg(unix)]`，会被跳过；Rust 单元测试仍在各平台执行。
 
+## 构建 macOS 应用包
+
+本地出包用脚本，避免漏掉 CLI：
+
+```bash
+# 先跑上一节的质量门禁
+pnpm package:macos        # 只生成 .app
+pnpm package:macos:dmg    # 额外生成 DMG（需要 hdiutil 可用）
+```
+
+产物在 `target/release/bundle/macos/GitGuard.app`，CLI 会被放进 `Contents/MacOS/gitguard`；桌面端只在该目录查找 CLI，漏掉这一步会导致登记仓库时报 `cli_binary_not_found`。当前产物只做了 ad-hoc 重签名、未公证，不能对外分发；完整步骤、验收清单与已知限制见 [出包与发布](docs/develop/GitGuard-出包与发布.md)。
+
 ## 界面语言
 
 桌面界面支持简体中文（`zh-CN`）与英文（`en-US`），使用 `vue-i18n` 实现：

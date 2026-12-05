@@ -1,0 +1,62 @@
+import type { MessageSchema } from "../zh-CN";
+
+const dashboard = {
+  title: "Overview",
+  subtitle:
+    "See the protection scope, hook status and pending requests at a glance.",
+  statusRunning: "Protection is running",
+  statusAttention: "Issues need attention",
+  statusIdle: "No push protection is enabled yet",
+  statusReadOnly: "Read-only",
+  statusEmergency: "Pushes are emergency-disabled",
+  emergencyHint:
+    "“Temporarily disable all pushes” is on, so every push is rejected; turn it off on the Policies page.",
+  stats: {
+    repositories: "Registered repositories",
+    protectedRepositories: "Protection enabled",
+    pending: "Pending requests",
+    unregistered: "Unregistered repos",
+  },
+  pendingOne: "A push request is waiting for confirmation",
+  pendingNone: "No pending requests right now",
+  attentionHintHook: "{count} repositories need their push-interception script reinstalled or upgraded",
+  attentionHintConfig: "The configuration file or desktop IPC is broken; pushes will be rejected",
+  attentionHintGeneric: "Check the runtime status below for details",
+  healthTitle: "Runtime status",
+  configHealthy: "The configuration file is readable",
+  configError: "The configuration file cannot be read",
+  configUnknown: "The configuration file state is unknown",
+  ipcHealthy: "The desktop IPC service is running",
+  ipcError: "The desktop IPC service is not running",
+  ipcUnknown: "The desktop IPC service state is unknown",
+  hooksTitle: "Push-interception scripts",
+  hooksHint: "Scripts that intercept git push before it runs, letting you confirm before the push continues; pushes are rejected when a script is broken.",
+  hooksAction: "Reinstall all",
+  hooksActionHint: "Re-writes the push-interception scripts; repository switches and settings are not affected.",
+  hooksHealthy: "Every repository's push-interception script is healthy",
+  hooksIssues: "{count} repositories need their script reinstalled or upgraded",
+  hooksUnknown: "Settings are not loaded, so script status cannot be determined",
+  hooksEmpty: "No repositories yet; a script is installed when you add one.",
+  repositoriesTitle: "Registered repositories",
+  reviewPolicies: "Review policies",
+  reviewApproval: "See the approval flow",
+  readOnlyHint:
+    "No desktop backend is available, so nothing on this page can be changed.",
+  activityTitle: "Push activity",
+  activityHint:
+    "Push confirmations over the last 6 months. Each cell represents one day; darker shades mean more events.",
+  viewAudit: "View audit log",
+  activityEvents: "pushes",
+  activityNoEvents: "No pushes",
+  activityAllowedShort: "allowed",
+  activityRejectedShort: "rejected",
+  activityLess: "Less",
+  activityMore: "More",
+  activityAllowed: "{count} allowed",
+  activityRejected: "{count} rejected",
+  activityWeekdayMon: "Mon",
+  activityWeekdayWed: "Wed",
+  activityWeekdayFri: "Fri",
+} satisfies MessageSchema["dashboard"];
+
+export default dashboard;

@@ -8,26 +8,26 @@
 import type { Component } from "vue";
 
 defineProps<{
-    label: string;
-    value: string | number;
-    hint?: string;
-    /** 直接传入图标组件，避免依赖运行时全局注册。 */
-    icon?: Component;
-    tone?: "default" | "brand" | "success" | "warning";
+  label: string;
+  value: string | number;
+  hint?: string;
+  /** 直接传入图标组件，避免依赖运行时全局注册。 */
+  icon?: Component;
+  tone?: "default" | "brand" | "success" | "warning";
 }>();
 
 const TONE_TEXT: Record<string, string> = {
-    default: "text-ink",
-    brand: "text-brand-600",
-    success: "text-success-600",
-    warning: "text-warning-600",
+  default: "text-ink",
+  brand: "text-brand-600",
+  success: "text-success-600",
+  warning: "text-warning-600",
 };
 
 const TONE_ICON_BG: Record<string, string> = {
-    default: "bg-canvas text-ink-muted",
-    brand: "bg-brand-50 text-brand-600",
-    success: "bg-success-50 text-success-600",
-    warning: "bg-warning-50 text-warning-600",
+  default: "bg-canvas text-ink-muted",
+  brand: "bg-brand-50 text-brand-600",
+  success: "bg-success-50 text-success-600",
+  warning: "bg-warning-50 text-warning-600",
 };
 </script>
 
@@ -58,12 +58,12 @@ const TONE_ICON_BG: Record<string, string> = {
     <div
       v-if="icon"
       :class="[
-        'grid size-9 shrink-0 place-items-center rounded-[0.625rem] transition-colors duration-200',
+        'grid size-9 shrink-0 place-items-center rounded-tile transition-colors duration-200',
         TONE_ICON_BG[tone ?? 'default'],
       ]"
       aria-hidden="true"
     >
-      <el-icon class="text-base">
+      <el-icon class="text-title">
         <component :is="icon" />
       </el-icon>
     </div>

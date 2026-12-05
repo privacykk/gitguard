@@ -180,8 +180,8 @@ const CELL_LEVEL_CLASSES: Record<
     unknown: "bg-canvas",
   },
   2: {
-    allowed: "bg-success-100",
-    rejected: "bg-danger-100",
+    allowed: "bg-success-200",
+    rejected: "bg-danger-200",
     unknown: "bg-canvas",
   },
   3: {
@@ -305,7 +305,7 @@ const summary = computed(() => {
                 v-for="(cell, rowIndex) in column"
                 :key="rowIndex"
                 :style="{ width: `${CELL_SIZE}px`, height: `${CELL_SIZE}px` }"
-                class="rounded-[2px] transition-colors duration-150"
+                class="rounded-xs transition-colors duration-150"
                 :class="CELL_LEVEL_CLASSES[cell.level][cell.dominant]"
                 :title="cell.bucket
                   ? `${cell.dateLabel}: ${cell.bucket.total} ${t('dashboard.activityEvents')} (${cell.bucket.allowed} ${t('dashboard.activityAllowedShort')} / ${cell.bucket.rejected} ${t('dashboard.activityRejectedShort')})`
@@ -323,19 +323,23 @@ const summary = computed(() => {
       <div class="flex items-center gap-1.5">
         <span class="text-micro text-ink-subtle">{{ t("dashboard.activityLess") }}</span>
         <span
-          class="size-2.5 rounded-[2px] bg-line-soft"
+          class="size-2.5 rounded-xs bg-line-soft"
           aria-hidden="true"
         />
         <span
-          class="size-2.5 rounded-[2px] bg-success-100"
+          class="size-2.5 rounded-xs bg-success-100"
           aria-hidden="true"
         />
         <span
-          class="size-2.5 rounded-[2px] bg-success-600/70"
+          class="size-2.5 rounded-xs bg-success-200"
           aria-hidden="true"
         />
         <span
-          class="size-2.5 rounded-[2px] bg-success-600"
+          class="size-2.5 rounded-xs bg-success-600/70"
+          aria-hidden="true"
+        />
+        <span
+          class="size-2.5 rounded-xs bg-success-600"
           aria-hidden="true"
         />
         <span class="text-micro text-ink-subtle">{{ t("dashboard.activityMore") }}</span>
@@ -346,7 +350,7 @@ const summary = computed(() => {
           class="inline-flex items-center gap-1 text-micro text-ink-subtle"
         >
           <span
-            class="size-2.5 rounded-[2px] bg-success-600"
+            class="size-2.5 rounded-xs bg-success-600"
             aria-hidden="true"
           />
           {{ t("dashboard.activityAllowed", { count: summary.totalAllowed }) }}
@@ -356,7 +360,7 @@ const summary = computed(() => {
           class="inline-flex items-center gap-1 text-micro text-ink-subtle"
         >
           <span
-            class="size-2.5 rounded-[2px] bg-danger-600"
+            class="size-2.5 rounded-xs bg-danger-600"
             aria-hidden="true"
           />
           {{ t("dashboard.activityRejected", { count: summary.totalRejected }) }}

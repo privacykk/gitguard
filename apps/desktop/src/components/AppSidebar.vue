@@ -56,9 +56,18 @@ function isPending(view: NavView): boolean {
   return view === "approval" && props.pending;
 }
 
-/** el-menu 的 select 回传的是 index 字符串，这里收窄回页面联合类型。 */
+/** el-menu 的 select 回传的是 index 字符串，这里先收窄回页面联合类型。 */
+function isAppView(value: string): value is AppView {
+  // 业务导航与底部的设置入口共用同一个 select 处理器，两者都要放行。
+  return value === "settings" || NAV_VIEWS.some((view) => view === value);
+}
+
 function handleSelect(index: string): void {
-  emit("navigate", index as AppView);
+  // 菜单只渲染 NAV_VIEWS 与 settings；非法 index 不猜、也不跳转到默认页。
+  if (!isAppView(index)) {
+    return;
+  }
+  emit("navigate", index);
 }
 </script>
 
@@ -77,7 +86,7 @@ function handleSelect(index: string): void {
     >
       <div class="flex min-w-0 items-center gap-2.5">
         <span
-          class="grid size-9 shrink-0 place-items-center rounded-[0.625rem] bg-gradient-to-br from-brand-500 to-brand-700 text-sm font-bold text-white shadow-sm"
+          class="grid size-9 shrink-0 place-items-center rounded-tile bg-gradient-to-br from-brand-500 to-brand-700 text-sm font-bold text-white shadow-sm"
           aria-hidden="true"
         >
           G
@@ -216,7 +225,7 @@ function handleSelect(index: string): void {
 }
 
 .sidebar-menu :deep(.el-menu-item:hover) {
-  background: rgb(59 92 204 / 0.07);
+  background: color-mix(in srgb, var(--color-brand-600) 7%, transparent);
 }
 
 .sidebar-menu :deep(.el-menu-item.is-active) {

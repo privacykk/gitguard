@@ -18,7 +18,7 @@ defineProps<{ title: string; description?: string }>();
       class="grid size-12 place-items-center rounded-full bg-brand-50 text-brand-600"
       aria-hidden="true"
     >
-      <el-icon class="text-xl">
+      <el-icon class="text-2xl">
         <slot name="icon" />
       </el-icon>
     </div>

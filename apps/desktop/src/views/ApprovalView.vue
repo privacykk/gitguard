@@ -20,10 +20,15 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  confirm: [];
+  confirm: [text: string];
   cancel: [];
   navigate: [view: AppView];
 }>();
+
+/** 把确认框里手输的原始文本原样上抛；校验在 App 与 Rust 两层完成。 */
+function forwardConfirm(text: string): void {
+  emit("confirm", text);
+}
 
 const { t } = useI18n();
 
@@ -62,7 +67,7 @@ const flowSteps = computed(() => [
       :key="pending.requestId"
       :confirmation="pending"
       :busy="busy"
-      @confirm="emit('confirm')"
+      @confirm="forwardConfirm"
       @cancel="emit('cancel')"
     />
 

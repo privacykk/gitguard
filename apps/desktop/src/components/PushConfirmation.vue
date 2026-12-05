@@ -8,7 +8,8 @@ import SurfaceCard from "./ui/SurfaceCard.vue";
 
 const props = defineProps<{ confirmation: PushConfirmation; busy: boolean }>();
 
-const emit = defineEmits<{ confirm: []; cancel: [] }>();
+// 确认事件必须带上用户手输的原始文本：Rust 侧会再校验一次，前端状态不是安全控制。
+const emit = defineEmits<{ confirm: [text: string]; cancel: [] }>();
 
 const { t } = useI18n();
 
@@ -158,7 +159,7 @@ function sourceRefLabel(reference: RefPreview): string {
     <form
       data-confirm-form
       class="grid gap-3 rounded-lg border border-line-soft bg-canvas/40 p-4"
-      @submit.prevent="canConfirm && emit('confirm')"
+      @submit.prevent="canConfirm && emit('confirm', answer)"
     >
       <label
         class="text-sm font-medium text-ink"

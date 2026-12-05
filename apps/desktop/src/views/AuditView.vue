@@ -437,17 +437,6 @@ onMounted(load);
                 {{ event.repositoryId }}
               </dd>
             </div>
-            <div
-              v-if="event.resultCode !== 'ok'"
-              class="flex min-w-0 gap-1.5"
-            >
-              <dt class="shrink-0 text-ink-subtle">
-                {{ t("audit.fields.resultCode") }}
-              </dt>
-              <dd class="m-0 min-w-0 truncate font-mono text-ink">
-                {{ event.resultCode }}
-              </dd>
-            </div>
           </dl>
         </li>
       </ul>

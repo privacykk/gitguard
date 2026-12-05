@@ -11,83 +11,83 @@ import { useI18n } from "vue-i18n";
 import type { BranchDecisionCode, BranchRule } from "../../api";
 
 const props = defineProps<{
-    rules: BranchRule[];
-    busy: boolean;
+  rules: BranchRule[];
+  busy: boolean;
 }>();
 
 const emit = defineEmits<{
-    save: [rules: BranchRule[]];
+  save: [rules: BranchRule[]];
 }>();
 
 const { t } = useI18n();
 
 const DECISION_CYCLE: readonly BranchDecisionCode[] = [
-    "allow",
-    "deny",
-    "confirm",
+  "allow",
+  "deny",
+  "confirm",
 ];
 
 /** 本地草稿：进入编辑态后才允许提交，避免空表单误清已有规则。 */
 const draft = reactive<BranchRule[]>(
-    props.rules.map((rule) => ({ pattern: rule.pattern, decision: rule.decision })),
+  props.rules.map((rule) => ({ pattern: rule.pattern, decision: rule.decision })),
 );
 const dirty = computed(() => {
-    if (draft.length !== props.rules.length) {
-        return true;
-    }
-    return draft.some((rule, index) => {
-        const original = props.rules[index];
-        return (
-            original === undefined ||
-            rule.pattern !== original.pattern ||
-            rule.decision !== original.decision
-        );
-    });
+  if (draft.length !== props.rules.length) {
+    return true;
+  }
+  return draft.some((rule, index) => {
+    const original = props.rules[index];
+    return (
+      original === undefined ||
+      rule.pattern !== original.pattern ||
+      rule.decision !== original.decision
+    );
+  });
 });
 
 const DECISION_LABELS: Record<BranchDecisionCode, () => string> = {
-    allow: () => t("policies.decisionAllow"),
-    deny: () => t("policies.decisionDeny"),
-    confirm: () => t("policies.decisionConfirm"),
+  allow: () => t("policies.decisionAllow"),
+  deny: () => t("policies.decisionDeny"),
+  confirm: () => t("policies.decisionConfirm"),
 };
 
 const DECISION_TONES: Record<BranchDecisionCode, "success" | "danger" | "warning"> =
 {
-    allow: "success",
-    deny: "danger",
-    confirm: "warning",
+  allow: "success",
+  deny: "danger",
+  confirm: "warning",
 };
 
 function addRule(): void {
-    draft.push({ pattern: "", decision: "confirm" });
+  draft.push({ pattern: "", decision: "confirm" });
 }
 
 function removeRule(index: number): void {
-    draft.splice(index, 1);
+  draft.splice(index, 1);
 }
 
 function cycleDecision(rule: BranchRule): void {
-    const next =
-        DECISION_CYCLE[
-        (DECISION_CYCLE.indexOf(rule.decision) + 1) % DECISION_CYCLE.length
-        ] ?? "confirm";
-    rule.decision = next;
+  const next =
+    DECISION_CYCLE[
+    (DECISION_CYCLE.indexOf(rule.decision) + 1) % DECISION_CYCLE.length
+    ] ?? "confirm";
+  rule.decision = next;
 }
 
 function canSaveRule(rule: BranchRule): boolean {
-    return rule.pattern.trim().length > 0;
+  return rule.pattern.trim().length > 0;
 }
 
 function submit(): void {
-    if (props.busy || !dirty.value) {
-        return;
-    }
-    emit(
-        "save",
-        draft
-            .filter((rule) => canSaveRule(rule))
-            .map((rule) => ({ pattern: rule.pattern.trim(), decision: rule.decision })),
-    );
+  if (props.busy || !dirty.value) {
+    return;
+  }
+  emit(
+    "save",
+    draft
+      .filter((rule) => canSaveRule(rule))
+      .map((rule) => ({ pattern: rule.pattern.trim(), decision: rule.decision })),
+  );
 }
 </script>
 

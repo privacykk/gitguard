@@ -8,15 +8,15 @@ import { computed } from "vue";
 import type { StatusTone } from "../../statusCodes";
 
 const props = withDefaults(
-    defineProps<{ label: string; tone?: StatusTone; dot?: boolean }>(),
-    { tone: "info", dot: true },
+  defineProps<{ label: string; tone?: StatusTone; dot?: boolean }>(),
+  { tone: "info", dot: true },
 );
 
 const TAG_TYPES: Record<StatusTone, "success" | "warning" | "danger" | "info"> = {
-    success: "success",
-    warning: "warning",
-    danger: "danger",
-    info: "info",
+  success: "success",
+  warning: "warning",
+  danger: "danger",
+  info: "info",
 };
 
 const tagType = computed(() => TAG_TYPES[props.tone]);

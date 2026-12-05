@@ -55,6 +55,7 @@
   --text-caption: 0.75rem; /* 12px：辅助信息、键位、注释 */
   --text-micro: 0.6875rem; /* 11px：角标、极短标签 */
   --text-title: 0.9375rem; /* 15px：卡片/区块标题 */
+  --text-metric: 1.125rem; /* 18px：指标数值 */
 
   --color-canvas: #f5f7fb;
   --color-surface: #ffffff;
@@ -73,18 +74,23 @@
 
   --color-success-50: #f2fbf5;
   --color-success-100: #dcf3e4;
+  /* 200 档只用于活动图第 2 档：1 次与 3 次必须看得出差别，又不能抢 4-6 次的色阶。 */
+  --color-success-200: #b7e3c8;
   --color-success-600: #1c6b3a;
   --color-warning-50: #fff8e6;
   --color-warning-100: #fbeccb;
   --color-warning-600: #8a5a00;
   --color-danger-50: #fdf5f5;
   --color-danger-100: #f8dcdc;
+  --color-danger-200: #f0bcbc;
   --color-danger-600: #a12222;
 
   --color-info-50: #f0f4fa;
   --color-info-100: #e0eaf5;
 
   --radius-card: 0.875rem;
+  /* 36px 图标底座用的 10px 圆角：介于 rounded-lg 与 rounded-xl 之间，单独成档。 */
+  --radius-tile: 0.625rem;
   --radius-hero: 1.25rem;
   --shadow-card:
     0 1px 2px rgb(23 32 51 / 0.04), 0 8px 24px rgb(23 32 51 / 0.05);

@@ -83,15 +83,6 @@ const orderSteps = computed(() => [
   t("policies.orderStep6"),
 ]);
 
-/** 身份 id → 展示标签，供仓库卡片显示当前绑定。 */
-const identityLabels = computed(() => {
-  const map = new Map<string, string>();
-  for (const identity of identities.value) {
-    map.set(identity.identityId, identity.label || identity.name);
-  }
-  return map;
-});
-
 /** 只有已启用的身份可以被新绑定选中；停用身份不能静默接管。 */
 const bindableIdentities = computed(() =>
   identities.value.filter((identity) => identity.status === "active"),
@@ -375,11 +366,7 @@ function formatIdentity(fields: IdentityFields | null): string {
                   :for="`bind-target-${repository.repositoryId}`"
                 >
                   <span class="text-caption text-ink-muted">
-                    {{
-                      repository.boundIdentityId
-                        ? identityLabels.get(repository.boundIdentityId) ?? t("policies.noBoundIdentity")
-                        : t("policies.bindSelectPlaceholder")
-                    }}
+                    {{ t("policies.bindTargetLabel") }}
                   </span>
                   <el-select
                     :id="`bind-target-${repository.repositoryId}`"
@@ -406,7 +393,7 @@ function formatIdentity(fields: IdentityFields | null): string {
                 class="m-0 text-caption leading-relaxed text-ink-muted"
                 data-binding-broken
               >
-                {{ t("policies.identityStatusUnknown") }}
+                {{ t("policies.identityStatusBrokenHint") }}
               </p>
             </div>
 
@@ -442,7 +429,7 @@ function formatIdentity(fields: IdentityFields | null): string {
                   class="m-0 text-caption text-ink-muted"
                   data-inspect-expected
                 >
-                  {{ t("policies.expectedLabel") }}：{{
+                  {{ t("policies.expectedLabel") }}{{ t("common.labelSeparator") }}{{
                     formatIdentity(repository.config.expected)
                   }}
                 </p>
@@ -450,7 +437,7 @@ function formatIdentity(fields: IdentityFields | null): string {
                   class="m-0 text-caption text-ink-muted"
                   data-inspect-actual
                 >
-                  {{ t("policies.actualLabel") }}：{{
+                  {{ t("policies.actualLabel") }}{{ t("common.labelSeparator") }}{{
                     formatIdentity(repository.config.actual)
                   }}
                 </p>

@@ -57,7 +57,7 @@ const parsedTimeout = computed<number | null>(() => {
 const configPath = computed(() => props.settings?.configPath ?? null);
 
 function submitTimeout(): void {
-  if (parsedTimeout.value === null || props.busy) {
+  if (props.settings === null || parsedTimeout.value === null || props.busy) {
     return;
   }
   // 提示的显示与否交给父组件根据命令结果决定。
@@ -116,13 +116,13 @@ function submitTimeout(): void {
               max="3600"
               step="1"
               class="w-28"
-              :disabled="busy"
+              :disabled="busy || settings === null"
               @input="timeoutEdited = true"
             />
             <el-button
               type="primary"
               native-type="submit"
-              :disabled="parsedTimeout === null || busy"
+              :disabled="parsedTimeout === null || busy || settings === null"
             >
               {{ t("settings.timeoutSave") }}
             </el-button>

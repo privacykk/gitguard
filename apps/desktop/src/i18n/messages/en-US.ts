@@ -4,14 +4,11 @@ const enUS = {
   app: {
     title: "GitGuard",
     subtitle: "Local-first Git push protection",
-    loading: "Loading…",
     desktopUnavailable:
       "No desktop backend detected: this page is read-only and pushes are still rejected (fail-closed).",
-    readOnly: "Read-only",
     productStage: "Push confirmation MVP",
   },
   nav: {
-    label: "Main navigation",
     dashboard: "Overview",
     identities: "Identities",
     repositories: "Repositories",
@@ -28,9 +25,6 @@ const enUS = {
     enabled: "Enabled",
     disabled: "Disabled",
     planned: "Planned",
-    loading: "Loading…",
-    save: "Save",
-    saved: "Saved",
     back: "Back",
     manage: "Manage",
     none: "None",
@@ -40,6 +34,8 @@ const enUS = {
     loadFailed:
       "Settings have not loaded, so nothing can be changed and protection state cannot be determined.",
     count: "{count}",
+    /** Separator between a label and its value: full-width colon in Chinese, colon + space in English. */
+    labelSeparator: ": ",
   },
   hookStatus: {
     label: "Hook status",
@@ -118,8 +114,6 @@ const enUS = {
     hooksUnknown: "Settings are not loaded, so script status cannot be determined",
     hooksEmpty: "No repositories yet; a script is installed when you add one.",
     repositoriesTitle: "Registered repositories",
-    quickTitle: "Next steps",
-    addRepository: "Add a repository",
     reviewPolicies: "Review policies",
     reviewApproval: "See the approval flow",
     readOnlyHint:
@@ -163,7 +157,6 @@ const enUS = {
     deniedTag: "Push denied",
     allowedTag: "Push allowed",
     denyLabel: "Deny pushes for this identity",
-    statusLabel: "Status",
     defaultTag: "Global default",
     setDefaultButton: "Set as default",
     unsetDefaultButton: "Clear default",
@@ -253,15 +246,14 @@ const enUS = {
     boundIdentity: "Bound identity",
     noBoundIdentity: "Unbound",
     bindingModeLabel: "Binding mode",
-    bindSelectPlaceholder: "Pick an enabled identity",
-    identityStatusUnknown:
-      "Binding status unknown (never assume it is configured)",
+    bindTargetLabel: "Bound identity",
+    identityStatusBrokenHint:
+      "The bound identity was removed or disabled, so this repository has no working identity until it is rebound or re-enabled.",
     inspectTitle: "Effective configuration check",
     inspectButton: "Check effective config",
     inspecting: "Checking…",
     expectedLabel: "Expected (configuration)",
     actualLabel: "Effective (git config)",
-    layersTitle: "Configuration layers",
     noLayers: "No user.name / user.email was read from any layer.",
     envOverrideHint:
       "Git identity environment variables were detected; the actual commit identity may be overridden by them, not just by the layers below.",
@@ -278,7 +270,6 @@ const enUS = {
     fetchUrlSameAsPush:
       "fetch and push URLs are the same (or an older record did not split them)",
     branchRulesTitle: "Branch rules",
-    branchPatternLabel: "Branch pattern (e.g. release/**)",
     branchPatternPlaceholder: "feature/*, main, release/**…",
     branchDecisionLabel: "Decision when matched",
     decisionAllow: "Allow",
@@ -287,7 +278,6 @@ const enUS = {
     addRule: "Add rule",
     removeRule: "Remove",
     saveRules: "Save branch rules",
-    rulesSaved: "Branch rules saved",
     noRules: "No branch rules yet.",
     remoteSnapshotTitle: "Remote snapshot",
     syncRemotes: "Refresh remotes",
@@ -296,10 +286,6 @@ const enUS = {
       "No remote snapshot yet; use Refresh remotes to read from the repository.",
     remoteUrlChanged:
       "When a remote URL differs from the snapshot, pushes are forced to confirm.",
-    overridesTitle: "Per-repository switches",
-    overridesEmpty: "No repositories yet, so there is nothing to summarize.",
-    overridesHint:
-      "Switches are changed under Repositories; this list is read-only.",
     channelTitle: "Confirmation channel",
     channelBody:
       "Pushes in a terminal are confirmed by the CLI in that terminal; without a controlling terminal (graphical clients) the desktop app asks instead. The channel is chosen from the environment and cannot be configured.",
@@ -343,8 +329,6 @@ const enUS = {
       "The audit file cannot be read; it may have moved, lack permissions, or be occupied by a directory.",
     loadErrorHint:
       "Push decisions are unaffected; copy the diagnostics summary and check the audit path and permissions.",
-    actionHint:
-      "Copy the diagnostics summary, which includes recent audit events and stable error codes.",
     copyFailed:
       "This environment does not allow clipboard writes; use Export diagnostics instead.",
     copied: "Diagnostics summary copied (redacted by default).",
@@ -381,7 +365,6 @@ const enUS = {
       request: "Request ID",
       refs: "Refs",
       identityTarget: "Target",
-      resultCode: "Result code",
     },
     results: {
       pending: "Pending",

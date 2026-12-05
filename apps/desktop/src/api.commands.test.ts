@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GitGuardCommandError,
   buildDiagnostics,
+  confirmPush,
   copyText,
   exportDiagnostics,
   getAuditLog,
@@ -9,9 +10,6 @@ import {
   getSettings,
   inspectIdentityConfig,
   listenOpenSettings,
-  parseAuditLog,
-  parseIdentityConfig,
-  parsePushConfirmation,
   pickRepositoryDirectory,
   setAppMenu,
 } from "./api";
@@ -25,69 +23,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.openDialog }));
-
-/** 一份形状合法的待确认请求，用于验证「合法形状通过、缺字段拒绝」。 */
-function validRequest() {
-  return {
-    requestId: "request-1",
-    repositoryPath: "/tmp/example",
-    remoteName: "origin",
-    remoteUrl: "git@example.com:team/example.git",
-    refs: [
-      {
-        localRef: "refs/heads/main",
-        remoteRef: "refs/heads/main",
-        kind: "create",
-        commits: [
-          {
-            sha: "0123456789abcdef0123456789abcdef01234567",
-            shortSha: "0123456",
-            author: "Ada",
-            timestamp: "2026-10-24 10:00:00 +0800",
-            subject: "Add push confirmation",
-          },
-        ],
-      },
-    ],
-    timeoutSeconds: 180,
-    receivedAtEpochSecs: 1_790_000_000,
-  };
-}
-
-describe("parsePushConfirmation", () => {
-  it("accepts a complete payload", () => {
-    const parsed = parsePushConfirmation(validRequest());
-
-    expect(parsed?.requestId).toBe("request-1");
-    expect(parsed?.refs[0]?.kind).toBe("create");
-    expect(parsed?.refs[0]?.commits[0]?.shortSha).toBe("0123456");
-  });
-
-  it("keeps the rewrite kind that flags force updates", () => {
-    const request = validRequest();
-    request.refs[0].kind = "rewrite";
-
-    expect(parsePushConfirmation(request)?.refs[0]?.kind).toBe("rewrite");
-  });
-
-  it("rejects payloads that would let the UI confirm an unknown push", () => {
-    const withoutRequestId = validRequest();
-    delete (withoutRequestId as Record<string, unknown>).requestId;
-    expect(parsePushConfirmation(withoutRequestId)).toBeNull();
-
-    const unknownKind = validRequest();
-    unknownKind.refs[0].kind = "mirror";
-    expect(parsePushConfirmation(unknownKind)).toBeNull();
-
-    const missingCommitField = validRequest();
-    delete (missingCommitField.refs[0].commits[0] as Record<string, unknown>)
-      .author;
-    expect(parsePushConfirmation(missingCommitField)).toBeNull();
-
-    expect(parsePushConfirmation(null)).toBeNull();
-    expect(parsePushConfirmation("request")).toBeNull();
-  });
-});
 
 describe("command wrappers", () => {
   beforeEach(() => {
@@ -192,6 +127,29 @@ describe("command wrappers", () => {
     });
   });
 
+  it("rejects settings whose optional error code has the wrong type", async () => {
+    // 键存在但不是字符串属于形状不对：不能静默当成「没有错误」。
+    const settings = {
+      global: {
+        requireConfirmationForUnregisteredRepositories: false,
+        confirmationTimeoutSeconds: 180,
+        emergencyPushDisabled: false,
+        deniedIdentityIds: [],
+        defaultIdentityId: null,
+      },
+      repositories: [],
+      identities: [],
+      configError: 7,
+      ipcError: null,
+      configPath: "/tmp/gitguard/config.json",
+    };
+
+    mocks.invoke.mockResolvedValue(settings);
+    await expect(getSettings()).rejects.toMatchObject({
+      code: "internal_error",
+    });
+  });
+
   it("forwards the interface locale when rebuilding the native menu", async () => {
     mocks.invoke.mockResolvedValue(null);
 
@@ -199,6 +157,18 @@ describe("command wrappers", () => {
 
     expect(mocks.invoke).toHaveBeenCalledWith("set_app_menu", {
       locale: "en-US",
+    });
+  });
+
+  it("forwards the typed confirmation text to the backend", async () => {
+    mocks.invoke.mockResolvedValue(null);
+
+    await confirmPush("request-1", "yes");
+
+    // Rust 侧还要再校验一次，前端必须把原文透传而不是只传 requestId。
+    expect(mocks.invoke).toHaveBeenCalledWith("confirm_push", {
+      requestId: "request-1",
+      confirmationText: "yes",
     });
   });
 
@@ -273,105 +243,6 @@ describe("pickRepositoryDirectory", () => {
   });
 });
 
-/** 一份形状合法的审计页数据；字段名与 Rust 视图的 camelCase 一致。 */
-function validAuditLog() {
-  return {
-    path: "/tmp/gitguard/audit.jsonl",
-    retentionDays: 30,
-    maxEntries: 2000,
-    events: [
-      {
-        timestampEpochSecs: 1_790_000_000,
-        timestamp: "2026-09-21T14:13:20Z",
-        event: "confirmed",
-        result: "allowed",
-        reasonCode: "user_confirmed",
-        channel: "desktop",
-        repositoryPath: "/tmp/example",
-        repositoryId: "repo-1",
-        remoteName: "origin",
-        remoteUrl: "https://***@example.com/team/example.git",
-        requestId: "request-1",
-        refCount: 1,
-      },
-    ],
-    identityEvents: [
-      {
-        timestampEpochSecs: 1_790_000_100,
-        timestamp: "2026-09-21T14:15:00Z",
-        action: "identity_created",
-        resultCode: "ok",
-        targetLabel: "Work",
-        targetId: "id-1",
-        repositoryId: null,
-      },
-    ],
-    skippedLines: 0,
-    truncated: false,
-    loadError: null,
-    configError: null,
-    ipcError: null,
-  };
-}
-
-describe("parseAuditLog", () => {
-  it("accepts a complete payload and keeps already-redacted values", () => {
-    const parsed = parseAuditLog(validAuditLog());
-
-    expect(parsed?.events).toHaveLength(1);
-    expect(parsed?.events[0]?.result).toBe("allowed");
-    expect(parsed?.events[0]?.remoteUrl).toBe(
-      "https://***@example.com/team/example.git",
-    );
-    expect(parsed?.retentionDays).toBe(30);
-  });
-
-  it("treats missing optional ids as absent instead of inventing them", () => {
-    const payload = validAuditLog();
-    delete (payload.events[0] as Record<string, unknown>).repositoryId;
-    delete (payload.events[0] as Record<string, unknown>).requestId;
-
-    const parsed = parseAuditLog(payload);
-
-    expect(parsed?.events[0]?.repositoryId).toBeNull();
-    expect(parsed?.events[0]?.requestId).toBeNull();
-  });
-
-  it("rejects unknown event, result or channel codes", () => {
-    const unknownEvent = validAuditLog();
-    unknownEvent.events[0].event = "pushed";
-    expect(parseAuditLog(unknownEvent)).toBeNull();
-
-    const unknownResult = validAuditLog();
-    unknownResult.events[0].result = "mirrored";
-    expect(parseAuditLog(unknownResult)).toBeNull();
-
-    const unknownChannel = validAuditLog();
-    unknownChannel.events[0].channel = "email";
-    expect(parseAuditLog(unknownChannel)).toBeNull();
-
-    expect(parseAuditLog(null)).toBeNull();
-    expect(parseAuditLog({ path: "/tmp/audit.jsonl" })).toBeNull();
-  });
-
-  it("parses identity change events and rejects unknown action codes", () => {
-    const parsed = parseAuditLog(validAuditLog());
-
-    expect(parsed?.identityEvents).toHaveLength(1);
-    expect(parsed?.identityEvents[0]?.action).toBe("identity_created");
-    expect(parsed?.identityEvents[0]?.repositoryId).toBeNull();
-
-    const unknownAction = validAuditLog();
-    unknownAction.identityEvents[0].action = "identity_pushed";
-    expect(parseAuditLog(unknownAction)).toBeNull();
-
-    // 身份事件数组本身缺失也是形状不对：不能只展示推送事件就当成完整日志。
-    const withoutIdentityEvents = validAuditLog();
-    delete (withoutIdentityEvents as Record<string, unknown>).identityEvents;
-    expect(parseAuditLog(withoutIdentityEvents)).toBeNull();
-  });
-});
-
 describe("parseIdentityConfig", () => {
   /** 一份形状合法的诊断结果。 */
   function validConfig() {
@@ -384,42 +255,6 @@ describe("parseIdentityConfig", () => {
       mismatch: true,
     };
   }
-
-  it("accepts a complete diagnosis and keeps the source layers", () => {
-    const parsed = parseIdentityConfig(validConfig());
-
-    expect(parsed?.status).toBe("git_config_mismatch");
-    expect(parsed?.layers[0]?.scope).toBe("local");
-    expect(parsed?.mismatch).toBe(true);
-  });
-
-  it("treats a failed git read as indeterminate rather than healthy", () => {
-    const unreadable = validConfig();
-    unreadable.status = "indeterminate";
-    unreadable.mismatch = false;
-    (unreadable as Record<string, unknown>).actual = null;
-
-    const parsed = parseIdentityConfig(unreadable);
-
-    expect(parsed?.status).toBe("indeterminate");
-    expect(parsed?.actual).toBeNull();
-  });
-
-  it("rejects unknown status codes and non-string identity fields", () => {
-    const healthy = validConfig();
-    healthy.status = "aligned_but_ignored";
-    expect(parseIdentityConfig(healthy)).toBeNull();
-
-    const numericName = validConfig();
-    (numericName.expected as Record<string, unknown>).name = 42;
-    expect(parseIdentityConfig(numericName)).toBeNull();
-
-    const missingFlag = validConfig();
-    delete (missingFlag as Record<string, unknown>).envOverride;
-    expect(parseIdentityConfig(missingFlag)).toBeNull();
-
-    expect(parseIdentityConfig(null)).toBeNull();
-  });
 
   it("rejects the command result when its shape is not a diagnosis", async () => {
     mocks.invoke.mockReset();

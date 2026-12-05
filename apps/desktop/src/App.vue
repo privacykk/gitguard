@@ -287,7 +287,14 @@ function showConfirmed(): void {
   }, CONFIRMED_NOTICE_MS);
 }
 
-async function handleConfirm(): Promise<void> {
+/**
+ * 确认推送。
+ *
+ * `confirmationText` 是确认框里手输的原始文本，原样透传给 Rust 再校验一次。
+ * 只有命令成功才清掉 `pending`：失败时后端请求可能仍在等待确认，
+ * 若这里先清空，紧随的轮询会把它「复活」并顺手抹掉刚设置的错误提示（BUG-12）。
+ */
+async function handleConfirm(confirmationText: string): Promise<void> {
   const current = pending.value;
   if (current === null) {
     return;
@@ -296,17 +303,23 @@ async function handleConfirm(): Promise<void> {
   busy.value = true;
   clearError();
   try {
-    await confirmPush(current.requestId);
+    await confirmPush(current.requestId, confirmationText);
     showConfirmed();
+    pending.value = null;
   } catch (reason) {
     setError(reason);
   } finally {
     busy.value = false;
-    pending.value = null;
     await loadSettings().catch(() => undefined);
   }
 }
 
+/**
+ * 取消推送。
+ *
+ * 与确认一致：只有命令成功才清 `pending`。取消失败是典型场景——后端请求
+ * 仍然 pending，清空后轮询会立刻复活同一个请求并清掉失败原因（BUG-12）。
+ */
 async function handleCancel(): Promise<void> {
   const current = pending.value;
   if (current === null) {
@@ -316,12 +329,47 @@ async function handleCancel(): Promise<void> {
   busy.value = true;
   try {
     await cancelPush(current.requestId);
+    pending.value = null;
   } catch (reason) {
     setError(reason);
   } finally {
     busy.value = false;
-    pending.value = null;
     await refreshPending();
+  }
+}
+
+/**
+ * 批量重新安装 Hook（总览页的「重新安装」按钮）。
+ *
+ * 顺序执行而不是并发：每次 `add_repository` 都会改写 Hook 文件与配置，
+ * 并发只会互相抢锁。全部跑完后只重载一次设置，避免 N 个仓库触发 N 次全量刷新。
+ * 中间某一条失败不影响其余仓库，最终只把第一条失败原因报出来。
+ */
+async function handleReinstallHooks(
+  targets: { path: string; enabled: boolean }[],
+): Promise<void> {
+  if (targets.length === 0) {
+    return;
+  }
+
+  busy.value = true;
+  clearError();
+  let failure: unknown = null;
+  try {
+    for (const target of targets) {
+      try {
+        await addRepository(target.path, target.enabled);
+      } catch (reason) {
+        failure ??= reason;
+      }
+    }
+  } finally {
+    await loadSettings().catch(() => undefined);
+    busy.value = false;
+  }
+
+  if (failure !== null) {
+    setError(failure);
   }
 }
 
@@ -629,7 +677,7 @@ async function handleSyncRemotes(repositoryId: string): Promise<void> {
             :pending="pending"
             :desktop-available="desktopAvailable"
             @navigate="navigate"
-            @reinstall="handleAddRepository"
+            @reinstall="handleReinstallHooks"
           />
           <IdentitiesView
             v-else-if="view === 'identities'"

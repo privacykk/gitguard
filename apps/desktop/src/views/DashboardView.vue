@@ -33,9 +33,15 @@ const props = defineProps<{
   desktopAvailable: boolean;
 }>();
 
+/** 需要重新安装 Hook 的仓库：`enabled` 只是占位，后端会保留原有开关。 */
+interface ReinstallTarget {
+  path: string;
+  enabled: boolean;
+}
+
 const emit = defineEmits<{
   navigate: [view: AppView];
-  reinstall: [path: string, enabled: boolean];
+  reinstall: [targets: ReinstallTarget[]];
 }>();
 
 const { t } = useI18n();
@@ -320,14 +326,21 @@ function go(view: AppView): void {
 }
 
 /**
- * 对 Hook 有问题的仓库逐个发出重新安装请求。
+ * 把所有 Hook 有问题的仓库**一次**交给上层处理。
+ *
+ * 每个仓库各发一个事件会让上层对 N 个仓库做 N 次「安装 + 全量重载设置」；
+ * 这里收敛成一批，重载次数与 busy 竞争都只发生一次。
  *
  * 后端 `add_repository` 对已登记路径只刷新 Hook 脚本，保留原有 id 与开关，
  * 因此这里传 `enabled` 只是占位，实际开关不会被改变。
  */
 function reinstallHookIssues(): void {
-  for (const repo of hookIssues.value) {
-    emit("reinstall", repo.canonicalPath, repo.pushConfirmationEnabled);
+  const targets = hookIssues.value.map((repo) => ({
+    path: repo.canonicalPath,
+    enabled: repo.pushConfirmationEnabled,
+  }));
+  if (targets.length > 0) {
+    emit("reinstall", targets);
   }
 }
 </script>
@@ -359,7 +372,7 @@ function reinstallHookIssues(): void {
       <div class="flex items-center gap-4 p-5">
         <div
           :class="[
-            'grid size-12 shrink-0 place-items-center rounded-[0.875rem] shadow-sm',
+            'grid size-12 shrink-0 place-items-center rounded-card shadow-sm',
             heroStyle.iconBg,
             heroStyle.iconColor,
           ]"
@@ -370,7 +383,7 @@ function reinstallHookIssues(): void {
           </el-icon>
         </div>
         <div class="min-w-0 flex-1">
-          <p class="m-0 text-base font-semibold text-ink">
+          <p class="m-0 text-title font-semibold text-ink">
             {{ heroSubtitle }}
           </p>
         </div>
@@ -394,7 +407,7 @@ function reinstallHookIssues(): void {
         >
           <el-icon
             :class="QUICK_STAT_TONE_ICON[stat.tone]"
-            class="shrink-0 text-base"
+            class="shrink-0 text-title"
             aria-hidden="true"
           >
             <component :is="stat.icon" />
@@ -405,7 +418,7 @@ function reinstallHookIssues(): void {
             </p>
             <p
               :class="[
-                'm-0 mt-0.5 text-lg leading-none font-semibold tabular-nums',
+                'm-0 mt-0.5 text-metric leading-none font-semibold tabular-nums',
                 QUICK_STAT_TONE_TEXT[stat.tone],
               ]"
             >

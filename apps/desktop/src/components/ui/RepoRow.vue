@@ -9,20 +9,20 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { RepositorySettings } from "../../api";
 import {
-    toHookStatusMessageKey,
-    toHookStatusTone,
+  toHookStatusMessageKey,
+  toHookStatusTone,
 } from "../../statusCodes";
 import PathText from "./PathText.vue";
 import StatusTag from "./StatusTag.vue";
 
 const props = withDefaults(
-    defineProps<{
-        repository: RepositorySettings;
-        /** 是否渲染开关；只读场景（策略汇总、总览预览）传 false。 */
-        interactive?: boolean;
-        busy?: boolean;
-    }>(),
-    { interactive: false, busy: false },
+  defineProps<{
+    repository: RepositorySettings;
+    /** 是否渲染开关；只读场景（策略汇总、总览预览）传 false。 */
+    interactive?: boolean;
+    busy?: boolean;
+  }>(),
+  { interactive: false, busy: false },
 );
 
 const emit = defineEmits<{ toggle: [repositoryId: string, enabled: boolean] }>();
@@ -31,18 +31,18 @@ const { t } = useI18n();
 
 const hookTone = computed(() => toHookStatusTone(props.repository.hookStatus));
 const hookLabel = computed(() =>
-    t(toHookStatusMessageKey(props.repository.hookStatus)),
+  t(toHookStatusMessageKey(props.repository.hookStatus)),
 );
 const switchLabel = computed(() =>
-    t("repositories.toggleLabel", { path: props.repository.canonicalPath }),
+  t("repositories.toggleLabel", { path: props.repository.canonicalPath }),
 );
 
 function handleToggle(enabled: string | number | boolean): void {
-    // el-switch 的取值类型包含 active-value/inactive-value；这里只接受布尔开关。
-    if (typeof enabled !== "boolean") {
-        return;
-    }
-    emit("toggle", props.repository.repositoryId, enabled);
+  // el-switch 的取值类型包含 active-value/inactive-value；这里只接受布尔开关。
+  if (typeof enabled !== "boolean") {
+    return;
+  }
+  emit("toggle", props.repository.repositoryId, enabled);
 }
 </script>
 

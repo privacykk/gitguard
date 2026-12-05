@@ -69,6 +69,10 @@ GitGuard 是本地优先的 Git 推送保护工具。前端为 Vue 3 + TypeScrip
 | `apps/desktop/src-tauri/src/` | `prelude`（共用导入）、`error`（稳定码）、`views`（视图形状与净化）、`state/`（`repositories` / `identities` / `rules` / `confirmation`）、`ipc`、`commands`、`menu`；测试在 `tests/` |
 | `apps/desktop/src/api/` | `shapes`（契约）、`guards`、`parse*`（逐条形状校验）、`commands`（`invoke` 包装）、`index`（唯一对外入口） |
 | `apps/desktop/src/composables/` | `useCommandFeedback`（错误码→文案键）、`useNavigation`（视图/侧边栏/快捷键）、`usePushFlow`（待确认请求轮询与确认）、`useIdentityPanel`（身份诊断与应用配置）、`useSettingsMutations`（写命令的忙碌/重载/错误收口） |
+| `apps/desktop/src/components/policies/` | `PolicyGlobalCard`、`PolicyEmergencyCard`、`PolicyOrderCard`、`PolicyDeniedCard`、`PolicyRepositorySection`、`PolicyRepoRemotes`、`PolicyChannelCard` |
+| `apps/desktop/src/components/dashboard/` | `DashboardHero`、`DashboardHealth`、`DashboardActivity`、`DashboardRepos`、`types` |
+| `apps/desktop/src/components/identities/` | `IdentityRow`、`IdentityEditor`、`IdentityReplaceDialog`、`identityTitle` |
+| `apps/desktop/src/i18n/messages/` | `zh-CN/` 与 `en-US/` 按页面拆的模块 + `index.ts`（组合成原对象；`en-US` 用 `satisfies MessageSchema` 对齐，key 与层级不变） |
 
 约束：单个实现文件（不含测试）不超过约 500 行，测试文件不超过约 600 行；`lib.rs` 不超过约 120 行。新增能力时优先补到已有子模块，而不是往 `lib.rs` 堆。
 

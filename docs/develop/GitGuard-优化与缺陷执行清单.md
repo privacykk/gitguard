@@ -664,7 +664,7 @@ pnpm lint / type-check / test:frontend / build                         全部 EX
 ### 8.4 未拆分与后续
 
 - ~~`crates/gitguard-cli/tests/git_hook.rs`（1626 行）~~：已在 §13 拆成目录式测试目标 `tests/git_hook/`（main / common / basic / boundaries / timing），最大文件 534 行。
-- `apps/desktop/src/App.vue` 已拆：编排逻辑移到 `src/composables/`（`useCommandFeedback` / `useNavigation` / `usePushFlow` / `useIdentityPanel` / `useSettingsMutations`），文件从 839 行降到 292 行，DOM 结构与 `data-*` 不变、117 个前端用例原样通过。`views/PoliciesView.vue`（712）/`DashboardView.vue`（558）/`IdentitiesView.vue`（528）、`i18n/messages/*.ts`（约 530）仍保持现状：它们的大头是模板与文案，继续拆属 UI 重构，需逐页目检后单独立项。
+- 前端大文件已拆（§17）：`App.vue` 839→292（composables）；`PoliciesView.vue` 712→217（`components/policies/` 7 个卡片/区块组件）、`DashboardView.vue` 558→253（`components/dashboard/` 4 个组件 + 类型）、`IdentitiesView.vue` 528→250（`components/identities/` 3 个组件 + 标题辅助）；`i18n/messages/{zh-CN,en-US}.ts` 按页面拆成模块（每文件 ≤123 行，key 与文案逐字不变）。全部为纯结构移动，DOM 与 `data-*` 未变，117 个前端用例原样通过。
 - §2–§5 里的行号定位基于基线 commit `27c3981` 的原始文件；拆分后行号已变化，按模块名 + 符号名检索即可。
 
 
@@ -765,3 +765,15 @@ pnpm test:frontend                                                      EXIT 0�
 - **前端**：PoliciesView 增加「应用配置」按钮与差异面板（目标层 / 将写入 / 本地当前值 / Git 实际生效 / 环境变量提醒 / 确认 / 取消），确认前不发写命令；确认后刷新设置与预览。
 - **测试**：`cargo test -p gitguard-git`（写入 / 回滚 / 拒绝非法值 / 只动 local 层）、`cargo test -p gitguard-desktop`（预览只读、应用后对齐、无预期身份不可应用、worktree 覆盖导致回读失败并回滚、失败不写审计）、`pnpm test:frontend`（预览 → 确认 → 应用的完整流程）。
 - **边界**：不写 global / system / worktree 配置、不碰 remote 与凭据；环境变量覆盖只提醒（界面已说明无法改变）；本机管理员仍可手动改回。
+
+
+---
+
+## 17. 前端 UI 重构（2026-12-05，三个代理并行）
+
+- **App.vue**（839 → 292）：编排逻辑移到 `apps/desktop/src/composables/`（`useCommandFeedback` / `useNavigation` / `usePushFlow` / `useIdentityPanel` / `useSettingsMutations`），模板逐字保留。
+- **PoliciesView**（712 → 217）：`components/policies/` 下拆出全局默认、紧急开关、判定优先级、禁止身份、单仓库区块（绑定 / 检测 / 应用配置 / 分支规则 / remote 快照）、确认通道；单仓库区块 455 行。
+- **DashboardView**（558 → 253）与 **IdentitiesView**（528 → 250）：`components/dashboard/`（Hero / Health / Activity / Repos + 类型）与 `components/identities/`（Row / Editor / ReplaceDialog + 标题辅助）。
+- **i18n**：`zh-CN/` 与 `en-US/` 各自按页面拆成 16 个模块 + `index.ts`；key 与文案逐字不变（脚本比对 440/440 keys，重组后 560/560、612/612 行一致），`MessageSchema` 仍由 zh-CN 组合对象导出。
+- **验证**：`pnpm type-check` / `lint` / `test:frontend`（117 用例）/ `build` 与 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 全部通过。拆分期间发现并修复一处事件名不匹配（子组件 `saveBranchRules` 与父组件监听 `set-branch-rules`）。
+- **残余风险**：纯结构移动，DOM 与 `data-*` 机械比对一致；视觉与交互（布局、折叠、快捷键、语言切换）仍需在 `pnpm tauri dev` 真机目检。

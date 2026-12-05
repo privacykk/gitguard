@@ -23,7 +23,9 @@ const TOKEN_PLACEHOLDER: &str = "***";
 /// 键名里出现这些片段时，`KEY=VALUE` 的值一律替换。
 ///
 /// 不使用单独的 `AUTH`，避免把 `AUTHOR=Ada` 这类普通字段也抹掉。
-const SENSITIVE_KEY_PARTS: [&str; 11] = [
+/// `SIGNATURE` 覆盖 AWS 预签名 URL 的 `X-Amz-Signature`，`JWT` / `BEARER`
+/// 覆盖把令牌放进 query 或 `KEY=VALUE` 的写法（都不依赖具体前缀格式）。
+const SENSITIVE_KEY_PARTS: [&str; 14] = [
     "TOKEN",
     "SECRET",
     "PASSWORD",
@@ -35,6 +37,9 @@ const SENSITIVE_KEY_PARTS: [&str; 11] = [
     "ACCESS_KEY",
     "SESSION",
     "COOKIE",
+    "SIGNATURE",
+    "JWT",
+    "BEARER",
 ];
 
 /// 这些前缀本身就是凭据，命中后整个 token 都会被替换。
@@ -307,6 +312,39 @@ mod tests {
         let redacted = redact_field(&"字".repeat(MAX_FIELD_CHARS + 10));
         assert_eq!(redacted.chars().count(), MAX_FIELD_CHARS + 3);
         assert!(redacted.ends_with("..."));
+    }
+
+    #[test]
+    fn presigned_query_jwt_and_bearer_values_are_redacted() {
+        // AWS 预签名 URL：签名本身就是凭据，query 里只留键名。
+        let presigned = redact_field(
+            "https://bucket.s3.amazonaws.com/key?X-Amz-Signature=deadbeefcafe&X-Amz-Date=20260101T000000Z",
+        );
+        assert!(presigned.contains("X-Amz-Signature=***"), "{presigned}");
+        assert!(!presigned.contains("deadbeefcafe"), "{presigned}");
+        assert!(
+            presigned.contains("X-Amz-Date=20260101T000000Z"),
+            "无关参数不能被误删：{presigned}"
+        );
+
+        // JWT 与 bearer 令牌放在 query 里时同样只留键名。
+        let jwt = redact_field(
+            "https://example.com/callback?jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+        );
+        assert!(jwt.contains("jwt=***"), "{jwt}");
+        assert!(!jwt.contains("eyJhbGciOiJIUzI1NiJ9"), "{jwt}");
+
+        let bearer = redact_field("https://example.com/hook?bearer=abcdef123456");
+        assert!(bearer.contains("bearer=***"), "{bearer}");
+        assert!(!bearer.contains("abcdef123456"), "{bearer}");
+
+        // `KEY=VALUE` 形式（非 URL）同样命中。
+        assert_eq!(
+            redact_secrets("X-Amz-Signature=deadbeef"),
+            "X-Amz-Signature=***"
+        );
+        assert_eq!(redact_secrets("JWT=abc.def.ghi"), "JWT=***");
+        assert_eq!(redact_secrets("BEARER=abc123"), "BEARER=***");
     }
 
     #[test]

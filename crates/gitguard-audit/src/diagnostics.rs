@@ -97,10 +97,10 @@ impl DiagnosticReport {
                 sanitize_code(&event.reason_code),
                 event.channel.as_str(),
                 redact_field(&event.repository_path),
-                optional_code(event.repository_id.as_deref()),
+                optional_field(event.repository_id.as_deref()),
                 redact_field(&event.remote_name),
                 redact_field(&event.remote_url),
-                optional_code(event.request_id.as_deref()),
+                optional_field(event.request_id.as_deref()),
                 event.ref_count,
             ));
         }
@@ -108,10 +108,21 @@ impl DiagnosticReport {
     }
 }
 
-/// 把可选的错误码/请求 id 收窄为稳定字符串；缺省时写 `none`。
+/// 把可选的错误码收窄为稳定字符串；缺省时写 `none`。
 fn optional_code(value: Option<&str>) -> String {
     value
         .map(sanitize_code)
+        .unwrap_or_else(|| "none".to_string())
+}
+
+/// 把可选的标识字段（仓库 id、请求 id）脱敏后输出；缺省时写 `none`。
+///
+/// 这些字段是 UUID 之类的标识，不是 `[a-z0-9_]` 字母表里的稳定错误码，不能走
+/// [`sanitize_code`]：那样每个 UUID 都会被替换成 `unknown`，诊断摘要永久失效。
+/// 它们同样按自由文本处理——照样过滤控制字符、凭据与超长内容。
+fn optional_field(value: Option<&str>) -> String {
+    value
+        .map(redact_field)
         .unwrap_or_else(|| "none".to_string())
 }
 
@@ -179,6 +190,54 @@ mod tests {
         assert!(text.contains("https://***@example.com/team/repo.git"));
         assert!(!text.contains("super-secret"));
         assert!(!text.contains("password"));
+    }
+
+    #[test]
+    fn uuid_identifiers_are_rendered_instead_of_unknown() {
+        // 回归：`repository_id` / `request_id` 是 UUID，走错误码的 `[a-z0-9_]`
+        // 字母表会被整体替换成 `unknown`，诊断摘要因此永久失效。
+        let text = report().render();
+
+        assert!(
+            text.contains("repository_id=00000000-0000-4000-8000-000000000000"),
+            "{text}"
+        );
+        assert!(
+            text.contains("request_id=6f1c5d2e-4b8a-4c62-9dc0-1d2f3a4b5c6d"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn identifier_fields_are_still_redacted_like_free_text() {
+        // 换成脱敏函数不等于放弃过滤：控制字符与凭据前缀仍要被替换。
+        let subject = AuditSubject::new(
+            "/tmp/example",
+            Some("11111111-1111-4111-8111-111111111111\u{1b}[31m"),
+            "origin",
+            "https://example.com/team/repo.git",
+            1,
+        );
+        let mut report = report();
+        report.recent_events = vec![subject.event(
+            1_700_000_000,
+            AuditEventKind::RequestCreated,
+            AuditResult::Pending,
+            reason::CONFIRMATION_REQUIRED,
+            Some("22222222-2222-4222-8222-222222222222\u{1b}[31m"),
+            AuditChannel::Desktop,
+        )];
+
+        let text = report.render();
+        assert!(!text.contains('\u{1b}'), "控制字符不得进入诊断摘要");
+        assert!(
+            text.contains("repository_id=11111111-1111-4111-8111-111111111111"),
+            "{text}"
+        );
+        assert!(
+            text.contains("request_id=22222222-2222-4222-8222-222222222222"),
+            "{text}"
+        );
     }
 
     #[test]

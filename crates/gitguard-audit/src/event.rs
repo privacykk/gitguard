@@ -99,6 +99,23 @@ pub mod reason {
 }
 
 /// 一条审计事件，对应 `audit.jsonl` 里的一行。
+///
+/// # 不变量：字段必须在构造时脱敏
+///
+/// 所有自由文本字段（`repository_path`、`remote_name`、`remote_url`、
+/// `repository_id`、`request_id`）**只能经 [`AuditSubject::new`] /
+/// [`AuditSubject::event`] 填充**：它们在写入磁盘与进入诊断摘要之前必须已经
+/// 脱敏（URL 凭据、`KEY=VALUE` 秘密、Token 前缀、控制字符与 ANSI/bidi 序列）。
+/// 直接写 `AuditEvent { .. }` 字面量会绕过这一步，把原始 URL、路径或凭据写进
+/// 审计文件与诊断摘要。
+///
+/// 字段目前仍是 `pub`：桌面端（`apps/desktop/src-tauri`）逐字段读取它转成前端
+/// 视图，私有化会迫使该 crate 改用一组 getter，超出这项修复的范围。因此这里
+/// 把不变量写成文档约定而不是编译期约束——新增构造点时请复用 `AuditSubject`，
+/// 不要手写字面量。
+///
+/// 从磁盘读回的事件同样是普通 JSON（本机用户可以改写），展示前仍旧按外部输入
+/// 处理：诊断摘要渲染时会再走一遍脱敏。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEvent {
     /// 事件时间（Unix epoch 秒）。

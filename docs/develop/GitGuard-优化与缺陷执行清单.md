@@ -663,7 +663,7 @@ pnpm lint / type-check / test:frontend / build                         全部 EX
 
 ### 8.4 未拆分与后续
 
-- `crates/gitguard-cli/tests/git_hook.rs`（1626 行）是**唯一**仍超千行的文件：真实 `git push` 集成测试，共用一套临时仓库夹具；拆分需要先抽 `tests/common/`，建议单独立项。
+- ~~`crates/gitguard-cli/tests/git_hook.rs`（1626 行）~~：已在 §13 拆成目录式测试目标 `tests/git_hook/`（main / common / basic / boundaries / timing），最大文件 534 行。
 - `apps/desktop/src/App.vue`（741）、`views/PoliciesView.vue`（585）/`DashboardView.vue`（558）/`IdentitiesView.vue`（528）、`i18n/messages/*.ts`（约 530）保持现状：它们的大头是模板与文案，继续拆会把单个页面的结构切碎，收益低于「从模板抽子组件」带来的 DOM 与测试风险；如要做，应作为 UI 重构单独立项并逐页目检。
 - §2–§5 里的行号定位基于基线 commit `27c3981` 的原始文件；拆分后行号已变化，按模块名 + 符号名检索即可。
 
@@ -729,3 +729,12 @@ pnpm test:frontend                                                      EXIT 0�
 - **边界**：只记「哪个配置变了」，不记开关新状态、超时秒数、规则模式与决策；`result_code` 当前恒为 `ok`；诊断摘要仍只统计推送事件；旧审计文件无 config 行时读为空列表，旧版桌面端读新文件会把 config 行计入 `skippedLines`（只计数，不影响放行）。
 - **前端**：`CONFIG_AUDIT_ACTION_CODES`、`toConfigAuditActionMessageKey` / `toConfigAuditActionTone`（`emergency_push_changed` 用 warning）、`audit.configActions.*` 双语文案、审计页独立「配置变更」区块（`data-audit-config-event`）、`configEvents` 形状校验（缺省按空数组，显式 `null` 或未知动作拒绝整页）。
 - **验证**：`cargo test -p gitguard-audit -p gitguard-desktop`（audit 45 / desktop 43）、`pnpm type-check` / `pnpm test:frontend`（112 用例）全部通过；全量门禁 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace`（301 用例）/ `pnpm lint` / `pnpm build` 均为 0。
+
+
+---
+
+## 13. 拆分 gitguard-cli Hook 集成测试（2026-12-05，与 §12 并行）
+
+- 目录式测试目标 `crates/gitguard-cli/tests/git_hook/`：`main.rs`（12 行，crate 属性与 mod 声明）、`common.rs`（534 行：夹具 + IPC handlers）、`basic.rs`（527 行 / 20 例）、`boundaries.rs`（527 行 / 10 例）、`timing.rs`（215 行 / 3 例）。
+- 纯移动：33 个测试名与断言逐字不变（脚本校验 `names_equal=True verbatim=True`），仅新增 `pub(crate)` 可见性、`mod` 与 `use`；未使用 `#[allow]`。
+- 验证：`cargo test -p gitguard-cli --test git_hook` 33 passed；`cargo clippy -p gitguard-cli --all-targets -- -D warnings` 通过。

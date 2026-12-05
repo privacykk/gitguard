@@ -598,7 +598,7 @@ UNF 全部                       多数依赖 M8 或设计裁定，见 §5 依�
 | OPT-04/05 | 未做 | 同步命令改 async、收窄配置锁都影响「IPC 等待预算」，需要在真机上观察死锁与 UI 冻结，不能在无 GUI 验收的情况下声称完成 |
 | OPT-13 | 未做 | 给 `list_commits` 加 `limit` 会改 `gitguard-git` 公开签名并波及 cli 与 src-tauri 两侧调用点，适合独立提交（且必须保持 `collect_committer_emails` 全量） |
 | UNF-01/02 | 未做 | 需要新增集成测试（多 pushurl）与休眠唤醒验收；UNF-03 起是 Windows/发布/裁定项，不在本轮范围 |
-| BUG-18 子目录化 | 未做 | 见 7.1：需要同步改 `gitguard-cli/tests/git_hook.rs` 里复刻的 socket 路径 |
+| BUG-18 子目录化 | 已完成（§10） | socket 移入应用数据目录下专用的 `ipc/` 子目录，集成测试复刻的路径同步更新 |
 | 审计跨进程互斥 | 未做 | 标准库文件锁要 MSRV ≥ 1.89（当前 1.88），`fs2` 属新增依赖，需裁定 |
 
 ### 7.3 验证（取真实退出码，未接管道）
@@ -696,3 +696,14 @@ pnpm lint                                                               EXIT 0
 pnpm type-check                                                         EXIT 0
 pnpm test:frontend                                                      EXIT 0（15 文件 / 108 用例）
 ```
+
+
+---
+
+## 10. BUG-18 残余：IPC 专用子目录（2026-12-05）
+
+- **动机**：socket 原来与 `config.json`、`audit.jsonl` 同层，`0700` 边界靠启动时收紧整个应用数据目录；把 socket 放进专用子目录后，权限只作用于 socket 自己，不再依赖（也不改动）配置目录的权限，升级时也不会因为目录属主判断而放弃收紧。
+- **改动**：`gitguard-ipc::paths` 增加 `IPC_DIR_NAME = "ipc"`，默认路径变为 `<应用数据目录>/dev.gitguard.desktop/ipc/gitguard.sock`；`IpcServer::start` 仍以 `0700` 创建/收紧父目录，socket 文件 `0600`。
+- **测试**：`cargo test -p gitguard-ipc`（路径形状、目录与文件权限、占用探测、残留清理）、`cargo test -p gitguard-cli --test git_hook`（集成测试复刻的 socket 路径同步更新后 33 例全通过）。
+- **文档**：README 运行文件表、ARCHITECTURE 运行文件表与模块职责、SECURITY「本地传输最小权限」、AGENTS §3/§5 同步新路径。
+- **兼容性**：升级后旧路径的 socket 文件成为残留；新版本所有读写方都走新路径，残留文件不影响运行（下次清理不受影响）。

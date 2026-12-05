@@ -139,7 +139,7 @@ EOF
 | 内容       | 位置                                                                                                                                   |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | 配置       | macOS：`~/Library/Application Support/dev.gitguard.desktop/config.json`；Linux：`$XDG_CONFIG_HOME/gitguard/config.json`（权限 `0600`） |
-| IPC socket | 平台配置目录下 `dev.gitguard.desktop/gitguard.sock`（所在目录 `0700`、socket 文件权限 `0600`）                                    |
+| IPC socket | 平台配置目录下 `dev.gitguard.desktop/ipc/gitguard.sock`（`ipc/` 目录 `0700`、socket 文件权限 `0600`）                                    |
 | Hook 备份  | `<hooks 目录>/pre-push.gitguard-backup`                                                                                                |
 | 审计日志   | 与配置文件同目录的 `audit.jsonl`（JSONL，权限 `0600`）                                                                                 |
 | 诊断摘要   | 导出时写入配置文件同目录的 `diagnostics-<毫秒时间戳>.txt`（权限 `0600`）                                                               |

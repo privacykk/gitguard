@@ -304,6 +304,7 @@ impl GitFixture {
         };
         config_dir
             .join("dev.gitguard.desktop")
+            .join("ipc")
             .join("gitguard.sock")
     }
 

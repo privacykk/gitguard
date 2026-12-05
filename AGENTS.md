@@ -106,7 +106,7 @@ gitguard-cli ⇄ Unix Domain Socket ⇄ Tauri commands
 - `gitguard-cli`：只做协议层工作（参数、stdin、ref 解析、收集策略输入、选择确认通道、退出码映射），判定本身委托 `gitguard-policy::evaluate_push`；不得吞掉错误返回成功，不得把未校验输入拼进 shell 命令；确认通过后必须重新校验 ref 并以 0 放行，让原 `git push` 完成唯一一次推送，不得自己再执行 push。
 - `gitguard-cli` 的终端界面：交互只读写 `/dev/tty`（Hook stdin 已被 Git 占用），渲染前必须过滤控制字符、ANSI 与 bidi 控制符并脱敏 URL 凭据；分页、超时与未知输入都不得被视为确认。
 - `gitguard-git`：只封装 Git 调用（仓库根路径、Hook 目录、提交列表、ref 预校验、祖先关系判断、生效身份配置与 remote fetch/push URL 的读取）；不判断策略，不拼 shell，不执行 push，不写任何 Git 配置，不做网络探测（不跑 `ssh -T` / `git ls-remote`）也不读 Keychain 与凭据文件内容，统一设置 `GIT_TERMINAL_PROMPT=0`，OID 与 ref 先校验再传给 Git；读到的身份环境变量只记「是否设置」，值不进任何输出。
-- `gitguard-ipc`：只搬运请求/响应；通信失败一律返回 `IpcError`，不得把「没有响应」当成确认。socket 放在只有属主可进入（`0700`）的目录里，文件权限 `0600`；启动时用一次 `connect` 探测路径占用，有实例在监听就拒绝启动而不是删掉对方的 socket。
+- `gitguard-ipc`：只搬运请求/响应；通信失败一律返回 `IpcError`，不得把「没有响应」当成确认。socket 放在应用数据目录下专用的 `ipc/` 子目录（`0700`）里，文件权限 `0600`；启动时用一次 `connect` 探测路径占用，有实例在监听就拒绝启动而不是删掉对方的 socket。
 - `gitguard-audit`：只定义审计事件、脱敏规则、JSONL 读写与诊断摘要；不判断策略、不执行 Git、不读环境变量。推送确认事件只由 CLI 写入，身份/绑定变更事件只由桌面端在变更成功后写入；桌面端不补写推送记录。写入或保留清理失败只往 `stderr` 记一行，不得改变退出码或命令结果；任何字段在写盘与展示前都必须脱敏，审计缺失、损坏或被改写都不得被当成「已确认」。
 - `gitguard-hook`：只管理 Hook 文件；不得覆盖未备份的用户 Hook，不得启动常驻进程；写进脚本的仓库 id 必须校验字符集与长度，不得把未过滤的外部字符串拼进脚本；健康检查与卸载前的内容校验只判结构、不改写脚本。
 - `apps/desktop/src-tauri`：不实现策略，也不执行 Git 命令；确认时先重新校验 ref 再回 `Confirmed`，推送由原 `git push` 完成。原生菜单（`menu.rs`）只做国际化与「设置…」导航，不得新增任何绕开 Hook 的入口。

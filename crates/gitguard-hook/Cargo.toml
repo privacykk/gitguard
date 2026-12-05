@@ -9,6 +9,8 @@ license.workspace = true
 gitguard-core.workspace = true
 gitguard-config.workspace = true
 gitguard-git.workspace = true
+# 安装侧与 CLI 用同一个 UUID 解析器校验仓库 id，避免两端判定不一致。
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

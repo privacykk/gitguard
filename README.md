@@ -200,7 +200,7 @@ pnpm package:macos        # 只生成 .app
 pnpm package:macos:dmg    # 额外生成 DMG（需要 hdiutil 可用）
 ```
 
-产物在 `target/release/bundle/macos/GitGuard.app`，CLI 会被放进 `Contents/MacOS/gitguard`；桌面端只在该目录查找 CLI，漏掉这一步会导致登记仓库时报 `cli_binary_not_found`。当前产物只做了 ad-hoc 重签名、未公证，不能对外分发；完整步骤、验收清单与已知限制见 [出包与发布](docs/develop/GitGuard-出包与发布.md)。
+产物在 `target/release/bundle/macos/GitGuard.app`，CLI 会被放进 `Contents/MacOS/gitguard`；桌面端只在该目录查找 CLI，漏掉这一步会导致登记仓库时报 `cli_binary_not_found`。当前产物只做了 ad-hoc 重签名、未公证，不能对外分发；完整步骤、验收清单与已知限制见 [出包与发布](docs/develop/GitGuard-出包与发布.md)，安装 / 升级 / 卸载与 Hook 恢复见 [安装、升级与卸载](docs/develop/GitGuard-安装升级与卸载.md)。
 
 ## 界面语言
 

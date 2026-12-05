@@ -1,6 +1,6 @@
 # GitGuard 出包与发布（macOS）
 
-> 状态：本地可运行的 `.app` 已可用；**Developer ID 签名、公证、SHA-256、安装 / 升级 / 卸载与 Hook 恢复文档均未实现**（路线图 M8/M9、执行清单 UNF-06/07/08）。本文只描述当前真实可执行的部分，不要把这里的产物当成可对外分发的正式安装包。
+> 状态：本地可运行的 `.app` 已可用；安装 / 升级 / 卸载与 Hook 恢复的操作说明见 [安装、升级与卸载](GitGuard-安装升级与卸载.md)。**Developer ID 签名、公证、SHA-256 与正式安装包仍未实现**（路线图 M8/M9、执行清单 UNF-06/07/08）。本文只描述当前真实可执行的部分，不要把这里的产物当成可对外分发的正式安装包。
 
 ## 1. 产物与适用范围
 
@@ -149,7 +149,7 @@ codesign --verify --deep --strict target/release/bundle/macos/GitGuard.app
 - Developer ID 签名、hardened runtime、公证（notarization）与 stapling；
 - DMG 的正式分发验证（当前环境 `hdiutil` 被拒，脚本的 `--dmg` 失败路径会明确报错）；
 - 版本构建元数据与 SHA-256 校验值；
-- 安装、升级、卸载与 Hook 恢复说明；已知问题清单；发布清单；
+- 已知问题清单与发布清单（安装 / 升级 / 卸载与 Hook 恢复说明见 [安装、升级与卸载](GitGuard-安装升级与卸载.md)）；
 - Linux 出包流程与 Windows 实现；
 - 三平台真实环境验收记录。
 

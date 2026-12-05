@@ -461,7 +461,7 @@ UNF 全部                       多数依赖 M8 或设计裁定，见 §5 依�
 | ID | 模块 | 事项 | 依赖 |
 |---|---|---|---|
 | UNF-07 | 工程 | 版本号、构建元数据、SHA-256 校验值（workspace 仍为 `0.1.0`） | UNF-06 |
-| UNF-08 | 文档 | 安装/升级/卸载与 Hook 恢复说明、已知问题清单、发布清单 | UNF-06 |
+| UNF-08 | 文档 | 安装/升级/卸载与 Hook 恢复说明、已知问题清单、发布清单 | **部分完成**（§15）：安装/升级/卸载与 Hook 恢复说明已落地（`docs/develop/GitGuard-安装升级与卸载.md`）；已知问题清单与发布清单未实现 | UNF-06 |
 
 ### UNF-D 范围待定（待办 #10，需裁定）
 
@@ -738,3 +738,18 @@ pnpm test:frontend                                                      EXIT 0�
 - 目录式测试目标 `crates/gitguard-cli/tests/git_hook/`：`main.rs`（12 行，crate 属性与 mod 声明）、`common.rs`（534 行：夹具 + IPC handlers）、`basic.rs`（527 行 / 20 例）、`boundaries.rs`（527 行 / 10 例）、`timing.rs`（215 行 / 3 例）。
 - 纯移动：33 个测试名与断言逐字不变（脚本校验 `names_equal=True verbatim=True`），仅新增 `pub(crate)` 可见性、`mod` 与 `use`；未使用 `#[allow]`。
 - 验证：`cargo test -p gitguard-cli --test git_hook` 33 passed；`cargo clippy -p gitguard-cli --all-targets -- -D warnings` 通过。
+
+
+---
+
+## 14. 卸载链路与 Hook 安装/卸载审计（2026-12-05，代理执行）
+
+- **缺口**：`gitguard_hook::uninstall_hook` 早已实现并有完整单测，但桌面端没有任何调用点——用户无法移除仓库或卸载 Hook；`ConfigAuditAction` 也没有 Hook 生命周期事件。
+- **改动**：`gitguard_config::remove_repo`（按 id 移除，未知 id 返回 false）；`ConfigAuditAction::{HookInstalled, HookRemoved}`（`hook_installed` / `hook_removed`）；桌面端 `remove_repository` 先调用 `uninstall_hook`（还原备份 / 只删自己的脚本 / 外来 Hook 拒绝），成功后再删记录并 persist，persist 后才写 `hook_removed`；`add_repository` 成功后写 `hook_installed`。新稳定错误码 `hook_uninstall_failed`，失败时保留登记、不写审计。
+- **前端**：仓库行的「移除」按钮 + 行内二次确认（未确认不发命令）、`removeRepository` 命令包装、错误码与提示、双语文案；失败时列表不自行删除，状态仍以 Rust 为准。
+- **测试**：`cargo test -p gitguard-config -p gitguard-audit -p gitguard-desktop`（46 / 46 / 47）、`pnpm test:frontend`（116 用例）全部通过；覆盖 add→remove 全链路、用户 Hook 还原、外来 Hook 拒绝且记录保留、未知 id、未确认不执行。
+
+## 15. 安装/升级/卸载与 Hook 恢复说明（2026-12-05）
+
+- 新增 `docs/develop/GitGuard-安装升级与卸载.md`：安装（本机 `.app` + 应用内登记）、升级（替换应用、重新添加刷新脚本、配置保留）、卸载（先移除仓库再删应用）、手工恢复 Hook（备份还原 / 无备份时核对标记行）、残留文件与 fail-closed 行为、文件路径表。
+- 明确未覆盖：安装器/自动卸载器、签名公证、SHA-256、Linux 出包、Windows、已知问题清单与发布清单；M9 因此只标记为部分完成。

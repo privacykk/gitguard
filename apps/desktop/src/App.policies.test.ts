@@ -287,4 +287,67 @@ describe("App", () => {
       denied: true,
     });
   });
+
+  it("previews and applies the identity configuration only after confirmation", async () => {
+    const bound = {
+      ...REPOSITORY,
+      bindingMode: "explicit",
+      boundIdentityId: "id-1",
+      identityStatus: "explicit",
+    };
+    const preview = {
+      repositoryId: "repo-1",
+      repositoryPath: "/tmp/example",
+      expectedName: "Ada Lovelace",
+      expectedEmail: "ada@example.com",
+      currentName: null,
+      currentEmail: null,
+      localName: null,
+      localEmail: null,
+      envOverride: false,
+      status: "git_config_mismatch",
+    };
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "get_settings") {
+        return Promise.resolve({ ...SETTINGS, repositories: [bound] });
+      }
+      if (command === "preview_identity_apply") {
+        return Promise.resolve(preview);
+      }
+      if (command === "apply_identity_config") {
+        return Promise.resolve({
+          ...preview,
+          currentName: "Ada Lovelace",
+          currentEmail: "ada@example.com",
+          localName: "Ada Lovelace",
+          localEmail: "ada@example.com",
+          status: "aligned",
+        });
+      }
+      return defaultInvoke(command);
+    });
+
+    const app = mountApp();
+    await flushPromises();
+    await openView(app, "policies");
+
+    await app.get("[data-apply-preview]").trigger("click");
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenCalledWith("preview_identity_apply", {
+      repositoryId: "repo-1",
+    });
+    expect(app.find("[data-apply-preview-panel]").exists()).toBe(true);
+    // 预览阶段不得写入 Git 配置。
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "apply_identity_config",
+      expect.anything(),
+    );
+
+    await app.get("[data-apply-confirm]").trigger("click");
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenCalledWith("apply_identity_config", {
+      repositoryId: "repo-1",
+    });
+    expect(app.find("[data-apply-done]").exists()).toBe(true);
+  });
 });

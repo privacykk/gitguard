@@ -475,7 +475,7 @@ UNF 全部                       多数依赖 M8 或设计裁定，见 §5 依�
 
 | ID | 模块 | 事项 | 当前状态 | 依赖 |
 |---|---|---|---|---|
-| UNF-12 | 身份（ID-006，待办 #11） | 「预览差异 → 确认 → 写入 `git config` → 回读验证」修复动作 | 未实现：`gitguard-git` 全部只读，桌面端无对应命令 | **须先更新 SECURITY 保证条目**（改变"不写 Git 配置"边界） |
+| UNF-12 | 身份（ID-006，待办 #11） | 「预览差异 → 确认 → 写入 `git config` → 回读验证」修复动作 | **已完成**（§16）：SECURITY 边界条目先更新，`gitguard-git` 新增唯一写入口（只写 `--local`），桌面端提供预览 / 写入 / 回读 / 回滚与审计事件 | — |
 | UNF-13 | 认证（ID-003，待办 #12） | 远程认证身份的引用登记与连接测试 | 未实现：无 `ssh -T`/`ls-remote`/凭据登记代码 | UNF-10 凭据边界裁定；**涉及网络探测，须先改 SECURITY/ARCHITECTURE** |
 | UNF-14 | 确认界面（待办 #13） | 推送确认界面身份区（提交者预览 + 绑定状态提醒） | 未实现：PushConfirmation.vue 无 identity 内容，`PushConfirmationRequest` 无身份字段 | UNF-12；需先在 `gitguard-core` 扩展请求结构 |
 | UNF-15 | 策略（待办 #14） | `Disabled` 身份是否参与策略匹配的语义裁定 | 现状固化：`find_identity_by_email` 不看 status（config:616-632），停用身份仍命中 `Known` | **纯设计裁定**；改语义需同步原因码与文案 |
@@ -753,3 +753,15 @@ pnpm test:frontend                                                      EXIT 0�
 
 - 新增 `docs/develop/GitGuard-安装升级与卸载.md`：安装（本机 `.app` + 应用内登记）、升级（替换应用、重新添加刷新脚本、配置保留）、卸载（先移除仓库再删应用）、手工恢复 Hook（备份还原 / 无备份时核对标记行）、残留文件与 fail-closed 行为、文件路径表。
 - 明确未覆盖：安装器/自动卸载器、签名公证、SHA-256、Linux 出包、Windows、已知问题清单与发布清单；M9 因此只标记为部分完成。
+
+
+---
+
+## 16. 身份配置应用（ID-006，2026-12-05）
+
+- **文档先行**：先改 `docs/SECURITY.md`「应用配置只写仓库本地身份」条目与「回读只看 Git 配置」削弱点，再改 `docs/ARCHITECTURE.md` / `AGENTS.md` / `README.md` / 路线图，最后动代码。
+- **写入口**：`gitguard-git` 新增 `local_identity` / `write_local_identity` / `restore_local_identity`，只执行 `git config --local`；写入前校验值（非空、长度、无控制字符），写 name 或 email 任一步失败都回滚到写入前快照，参数以 `Command` 数组传给 Git。
+- **桌面端**：`preview_identity_apply`（只读，返回仓库路径、目标层、改前 / 改后值、环境变量提醒、稳定状态码）与 `apply_identity_config`（写入 → 回读生效身份 → 与预期比对 → 不一致回滚并返回 `identity_apply_verification_failed` → 成功写 `identity_config_applied` 身份审计事件）。新增稳定错误码 `identity_apply_unavailable` / `identity_apply_failed` / `identity_apply_verification_failed`。
+- **前端**：PoliciesView 增加「应用配置」按钮与差异面板（目标层 / 将写入 / 本地当前值 / Git 实际生效 / 环境变量提醒 / 确认 / 取消），确认前不发写命令；确认后刷新设置与预览。
+- **测试**：`cargo test -p gitguard-git`（写入 / 回滚 / 拒绝非法值 / 只动 local 层）、`cargo test -p gitguard-desktop`（预览只读、应用后对齐、无预期身份不可应用、worktree 覆盖导致回读失败并回滚、失败不写审计）、`pnpm test:frontend`（预览 → 确认 → 应用的完整流程）。
+- **边界**：不写 global / system / worktree 配置、不碰 remote 与凭据；环境变量覆盖只提醒（界面已说明无法改变）；本机管理员仍可手动改回。

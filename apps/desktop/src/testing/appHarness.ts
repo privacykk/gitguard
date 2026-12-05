@@ -162,6 +162,32 @@ export function defaultInvoke(command: string): Promise<unknown> {
     case "set_default_identity":
     case "set_repo_binding":
       return Promise.resolve(null);
+    case "preview_identity_apply":
+      return Promise.resolve({
+        repositoryId: "repo-1",
+        repositoryPath: "/tmp/example",
+        expectedName: "Ada Lovelace",
+        expectedEmail: "ada@example.com",
+        currentName: null,
+        currentEmail: null,
+        localName: null,
+        localEmail: null,
+        envOverride: false,
+        status: "git_config_mismatch",
+      });
+    case "apply_identity_config":
+      return Promise.resolve({
+        repositoryId: "repo-1",
+        repositoryPath: "/tmp/example",
+        expectedName: "Ada Lovelace",
+        expectedEmail: "ada@example.com",
+        currentName: "Ada Lovelace",
+        currentEmail: "ada@example.com",
+        localName: "Ada Lovelace",
+        localEmail: "ada@example.com",
+        envOverride: false,
+        status: "aligned",
+      });
     default:
       return Promise.reject(new Error(`unexpected command: ${command}`));
   }

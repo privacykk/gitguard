@@ -235,6 +235,8 @@ pub enum IdentityAuditAction {
     IdentityUndenied,
     /// 修改全局默认身份。
     IdentityDefaultChanged,
+    /// 把配置层绑定的身份写入仓库本地 Git 配置（应用配置）。
+    IdentityConfigApplied,
     /// 仓库绑定或切换了提交身份。
     RepositoryBound,
     /// 仓库解除了身份绑定（回到继承模式）。
@@ -253,6 +255,7 @@ impl IdentityAuditAction {
             Self::IdentityDenied => "identity_denied",
             Self::IdentityUndenied => "identity_undenied",
             Self::IdentityDefaultChanged => "identity_default_changed",
+            Self::IdentityConfigApplied => "identity_config_applied",
             Self::RepositoryBound => "repository_bound",
             Self::RepositoryUnbound => "repository_unbound",
         }

@@ -103,6 +103,24 @@ export interface Identity {
   referencedRepoCount: number;
 }
 
+/**
+ * 「应用配置」前的差异预览；目标层固定是仓库本地配置（`--local`）。
+ *
+ * 只用于让用户确认改哪个仓库、改前 / 改后值是什么；不构成任何放行依据。
+ */
+export interface IdentityApplyPreview {
+  repositoryId: string;
+  repositoryPath: string;
+  expectedName: string;
+  expectedEmail: string;
+  currentName: string | null;
+  currentEmail: string | null;
+  localName: string | null;
+  localEmail: string | null;
+  envOverride: boolean;
+  status: IdentityConfigStatusCode;
+}
+
 /** 单个仓库的设置；`hookStatus` 是稳定状态码，由前端翻译。 */
 export interface RepositorySettings {
   repositoryId: string;

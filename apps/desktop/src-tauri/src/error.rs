@@ -30,6 +30,16 @@ pub(crate) const ERROR_IDENTITY_INVALID: &str = "identity_invalid";
 pub(crate) const ERROR_IDENTITY_NOT_FOUND: &str = "identity_not_found";
 /// 身份仍被仓库显式绑定（或它是默认身份）且没有给出接替它的身份。
 pub(crate) const ERROR_IDENTITY_IN_USE: &str = "identity_in_use";
+
+/// 没有可应用的身份（未绑定、绑定失效或 Git 配置读不到）。
+pub(crate) const ERROR_IDENTITY_APPLY_UNAVAILABLE: &str = "identity_apply_unavailable";
+
+/// 写入仓库本地 Git 配置失败（已尝试回滚）。
+pub(crate) const ERROR_IDENTITY_APPLY_FAILED: &str = "identity_apply_failed";
+
+/// 写入后回读不一致（已回滚，按失败处理）。
+pub(crate) const ERROR_IDENTITY_APPLY_VERIFICATION_FAILED: &str =
+    "identity_apply_verification_failed";
 /// 分支规则不合法（模式含禁止字符、决策不是稳定取值）。
 pub(crate) const ERROR_BRANCH_RULE_INVALID: &str = "branch_rule_invalid";
 /// 读取仓库 remote 失败，无法刷新快照。

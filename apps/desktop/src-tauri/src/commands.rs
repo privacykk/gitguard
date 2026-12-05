@@ -365,6 +365,24 @@ pub(crate) fn inspect_identity_config(
     state.inspect_identity_config(&repository_id)
 }
 
+/// 只读预览「应用配置」：要改哪个仓库、目标层 `local`、改前 / 改后值。
+#[tauri::command]
+pub(crate) fn preview_identity_apply(
+    repository_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<IdentityApplyPreviewView, CommandError> {
+    state.preview_identity_apply(&repository_id)
+}
+
+/// 用户确认后把配置层绑定的身份写入仓库本地 Git 配置，并回读校验。
+#[tauri::command]
+pub(crate) fn apply_identity_config(
+    repository_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<IdentityApplyPreviewView, CommandError> {
+    state.apply_identity_config(&repository_id)
+}
+
 /// 整体替换某个仓库的分支规则。
 #[tauri::command]
 pub(crate) fn set_branch_rules(

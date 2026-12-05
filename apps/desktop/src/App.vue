@@ -3,12 +3,14 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   addRepository,
+  applyIdentityConfig,
   cancelPush,
   confirmPush,
   getPendingPush,
   getSettings,
   inspectIdentityConfig,
   isDesktopAvailable,
+  previewIdentityApply,
   listenOpenSettings,
   listenPushRequests,
   removeIdentity,
@@ -26,6 +28,7 @@ import {
   syncRemotes,
   toggleProtection,
   type BranchRule,
+  type IdentityApplyPreview,
   type IdentityConfig,
   type PushConfirmation,
   type Settings,
@@ -86,6 +89,11 @@ const errorHintKey = ref<string | null>(null);
  * 不参与任何放行判断，也不写入配置。
  */
 const identityConfigs = ref<Record<string, IdentityConfig>>({});
+/** 「应用配置」的差异预览（仓库 id → 预览）；确认写入前只读。 */
+const identityApplyPreviews = ref<Record<string, IdentityApplyPreview>>({});
+/** 正在读取预览 / 正在写入的仓库 id；同一时间只允许一个 Git 写操作。 */
+const previewingRepositoryId = ref<string | null>(null);
+const applyingRepositoryId = ref<string | null>(null);
 /** 正在检测的仓库 id；为空表示没有进行中的只读诊断。 */
 const inspectingRepositoryId = ref<string | null>(null);
 
@@ -193,6 +201,7 @@ async function loadSettings(): Promise<void> {
   appSettings.value = await getSettings();
   // 配置变更后旧诊断结果已经不代表当前配置，一律丢掉让用户重新检测。
   identityConfigs.value = {};
+  identityApplyPreviews.value = {};
 }
 
 /**
@@ -603,6 +612,68 @@ async function handleInspectIdentityConfig(
   }
 }
 
+/**
+ * 只读预览「应用配置」：显示目标层、改前 / 改后值与环境变量提醒。
+ *
+ * 预览本身不写任何 Git 配置；失败只弹错误提示。
+ */
+async function handlePreviewIdentityApply(repositoryId: string): Promise<void> {
+  if (previewingRepositoryId.value !== null || applyingRepositoryId.value !== null) {
+    return;
+  }
+  previewingRepositoryId.value = repositoryId;
+  clearError();
+  try {
+    const preview = await previewIdentityApply(repositoryId);
+    identityApplyPreviews.value = {
+      ...identityApplyPreviews.value,
+      [repositoryId]: preview,
+    };
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    previewingRepositoryId.value = null;
+  }
+}
+
+/**
+ * 用户确认后写入仓库本地 Git 配置。
+ *
+ * 命令失败时后端已尝试回滚；界面只展示错误，不自行认为写入成功。
+ * 成功后重新读取设置与预览，让「配置生效检测」反映真实状态。
+ */
+async function handleApplyIdentityConfig(repositoryId: string): Promise<void> {
+  if (
+    applyingRepositoryId.value !== null ||
+    previewingRepositoryId.value !== null ||
+    identityApplyPreviews.value[repositoryId] === undefined
+  ) {
+    return;
+  }
+  applyingRepositoryId.value = repositoryId;
+  clearError();
+  try {
+    const preview = await applyIdentityConfig(repositoryId);
+    identityApplyPreviews.value = {
+      ...identityApplyPreviews.value,
+      [repositoryId]: preview,
+    };
+    await loadSettings();
+    identityApplyPreviews.value = { [repositoryId]: preview };
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    applyingRepositoryId.value = null;
+  }
+}
+
+/** 取消预览：只丢弃本地展示，不影响任何配置。 */
+function handleCancelIdentityApply(repositoryId: string): void {
+  const next = { ...identityApplyPreviews.value };
+  delete next[repositoryId];
+  identityApplyPreviews.value = next;
+}
+
 async function handleSetBranchRules(
   repositoryId: string,
   rules: BranchRule[],
@@ -724,6 +795,9 @@ async function handleSyncRemotes(repositoryId: string): Promise<void> {
             :busy="busy"
             :identity-configs="identityConfigs"
             :inspecting-repository-id="inspectingRepositoryId"
+            :identity-apply-previews="identityApplyPreviews"
+            :previewing-repository-id="previewingRepositoryId"
+            :applying-repository-id="applyingRepositoryId"
             @set-unregistered-protection="handleSetUnregisteredProtection"
             @set-emergency="handleSetEmergency"
             @set-identity-denied="handleSetIdentityDenied"
@@ -731,6 +805,9 @@ async function handleSyncRemotes(repositoryId: string): Promise<void> {
             @set-branch-rules="handleSetBranchRules"
             @sync-remotes="handleSyncRemotes"
             @inspect-identity-config="handleInspectIdentityConfig"
+            @preview-identity-apply="handlePreviewIdentityApply"
+            @apply-identity-config="handleApplyIdentityConfig"
+            @cancel-identity-apply="handleCancelIdentityApply"
             @navigate="navigate"
           />
           <ApprovalView

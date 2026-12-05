@@ -5,6 +5,7 @@ import {
 import { isRecord } from "./guards";
 import type {
   Identity,
+  IdentityApplyPreview,
   IdentityConfig,
   IdentityConfigLayer,
   IdentityFields,
@@ -113,5 +114,46 @@ export function parseIdentityConfig(value: unknown): IdentityConfig | null {
     layers,
     envOverride: value.envOverride,
     mismatch: value.mismatch,
+  };
+}
+
+/**
+ * 把 `preview_identity_apply` / `apply_identity_config` 的返回值收窄为预览形状。
+ *
+ * 形状不对时返回 null：界面宁可不显示，也不能拿一份猜出来的差异让用户确认写入。
+ */
+export function parseIdentityApplyPreview(
+  value: unknown,
+): IdentityApplyPreview | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const nullableString = (field: unknown): field is string | null =>
+    field === null || typeof field === "string";
+  if (
+    typeof value.repositoryId !== "string" ||
+    typeof value.repositoryPath !== "string" ||
+    typeof value.expectedName !== "string" ||
+    typeof value.expectedEmail !== "string" ||
+    !nullableString(value.currentName) ||
+    !nullableString(value.currentEmail) ||
+    !nullableString(value.localName) ||
+    !nullableString(value.localEmail) ||
+    typeof value.envOverride !== "boolean" ||
+    !isIdentityConfigStatusCode(value.status)
+  ) {
+    return null;
+  }
+  return {
+    repositoryId: value.repositoryId,
+    repositoryPath: value.repositoryPath,
+    expectedName: value.expectedName,
+    expectedEmail: value.expectedEmail,
+    currentName: value.currentName,
+    currentEmail: value.currentEmail,
+    localName: value.localName,
+    localEmail: value.localEmail,
+    envOverride: value.envOverride,
+    status: value.status,
   };
 }

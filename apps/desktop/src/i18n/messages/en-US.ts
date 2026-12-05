@@ -269,6 +269,21 @@ const enUS = {
       "The repository's git config could not be read, so the result is undeterminable; that does not mean the configuration is fine.",
     inspectBoundaryHint:
       "The check is read-only: it writes no git config, performs no network probe (no ssh -T / git ls-remote), and never takes part in an allow decision.",
+    applyTitle: "Apply configuration",
+    applyHint:
+      "Writes the bound identity into this repository's local Git config (user.name / user.email only); shows the old and new values first, reads them back, and rolls back on a mismatch.",
+    applyButton: "Apply configuration…",
+    previewing: "Reading the diff…",
+    applyTarget: "Target layer: repository local config (local)",
+    applyExpected: "Will write",
+    applyBefore: "Current local value",
+    applyCurrent: "Effective in Git",
+    applyNotConfigured: "Not configured",
+    applyEnvWarning:
+      "Git identity environment variables are set: actual commits may be overridden, and applying the configuration cannot change them.",
+    applyConfirm: "Write these values",
+    applyCancel: "Cancel",
+    applyDone: "Matches the configured identity.",
     noExpectedIdentity:
       "There is no effective identity (unbound, or inherit mode without a global default).",
     pushUrlLabel: "Push URL",
@@ -406,6 +421,7 @@ const enUS = {
       identity_denied: "Identity denied pushes",
       identity_undenied: "Identity denial lifted",
       identity_default_changed: "Default identity changed",
+      identity_config_applied: "Identity configuration applied",
       repository_bound: "Repository bound",
       repository_unbound: "Repository unbound",
       unknown: "Unknown change",
@@ -538,6 +554,12 @@ const enUS = {
       "That identity could not be found; it may have been deleted.",
     identity_in_use:
       "That identity is still bound by repositories or is the global default, so it was not removed.",
+    identity_apply_unavailable:
+      "There is no identity to apply (unbound, broken binding, or the Git config cannot be read).",
+    identity_apply_failed:
+      "Writing the repository's local Git config failed; a rollback was attempted.",
+    identity_apply_verification_failed:
+      "The read-back did not match, so the change was rolled back; check worktree config or hand-edited Git config.",
     branch_rule_invalid:
       "The branch rule is invalid (empty pattern, forbidden characters, or an unknown decision).",
     remote_sync_failed:
@@ -579,6 +601,12 @@ const enUS = {
         "Refresh the identities list; the identity may have been deleted in another view.",
       identity_in_use:
         "Pick an identity that takes over the bindings in the delete dialog, or switch those repositories to inherit mode / unbind them under Policies first.",
+      identity_apply_unavailable:
+        "Bind an active identity (or set a global default) under Policies first, then retry.",
+      identity_apply_failed:
+        "Make sure the repository's .git/config is writable, then retry; a failure leaves no partial change.",
+      identity_apply_verification_failed:
+        "Check whether the repository uses worktree config that overrides user.name / user.email, then retry.",
       branch_rule_invalid:
         "The pattern must be non-empty, within the length limit, and free of whitespace, control characters, braces and backslashes; the decision must be allow, deny, or confirm.",
       remote_sync_failed:

@@ -6,5 +6,5 @@
 export * from "./shapes";
 export * from "./commands";
 export { parseAuditLog } from "./parseAudit";
-export { parseIdentityConfig } from "./parseIdentity";
+export { parseIdentityApplyPreview, parseIdentityConfig } from "./parseIdentity";
 export { parsePushConfirmation } from "./parsePush";

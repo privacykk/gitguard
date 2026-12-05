@@ -103,6 +103,8 @@ pub fn run() {
             commands::set_identity_denied,
             commands::set_repo_binding,
             commands::inspect_identity_config,
+            commands::preview_identity_apply,
+            commands::apply_identity_config,
             commands::set_branch_rules,
             commands::sync_remotes,
         ])

@@ -4,7 +4,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type { BindingModeCode, IdentityStatusCode } from "../statusCodes";
 import { isRecord } from "./guards";
 import { parseAuditLog } from "./parseAudit";
-import { parseIdentity, parseIdentityConfig } from "./parseIdentity";
+import {
+  parseIdentity,
+  parseIdentityApplyPreview,
+  parseIdentityConfig,
+} from "./parseIdentity";
 import { parsePushConfirmation } from "./parsePush";
 import { parseSettings } from "./parseSettings";
 import {
@@ -12,6 +16,7 @@ import {
   type AuditLog,
   type BranchRule,
   type Identity,
+  type IdentityApplyPreview,
   type IdentityConfig,
   type PushConfirmation,
   type Settings,
@@ -340,6 +345,42 @@ export async function inspectIdentityConfig(
       throw new GitGuardCommandError("internal_error");
     }
     return config;
+  } catch (reason) {
+    throw toCommandError(reason);
+  }
+}
+
+/** 只读预览「应用配置」：目标层 `local`、改前 / 改后值与环境变量提醒。 */
+export async function previewIdentityApply(
+  repositoryId: string,
+): Promise<IdentityApplyPreview> {
+  try {
+    const value = await invoke<unknown>("preview_identity_apply", {
+      repositoryId,
+    });
+    const preview = parseIdentityApplyPreview(value);
+    if (preview === null) {
+      throw new GitGuardCommandError("internal_error");
+    }
+    return preview;
+  } catch (reason) {
+    throw toCommandError(reason);
+  }
+}
+
+/** 用户确认后把绑定身份写入仓库本地 Git 配置，并回读校验。 */
+export async function applyIdentityConfig(
+  repositoryId: string,
+): Promise<IdentityApplyPreview> {
+  try {
+    const value = await invoke<unknown>("apply_identity_config", {
+      repositoryId,
+    });
+    const preview = parseIdentityApplyPreview(value);
+    if (preview === null) {
+      throw new GitGuardCommandError("internal_error");
+    }
+    return preview;
   } catch (reason) {
     throw toCommandError(reason);
   }

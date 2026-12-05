@@ -260,6 +260,9 @@ export const COMMAND_ERROR_CODES = [
   "identity_invalid",
   "identity_not_found",
   "identity_in_use",
+  "identity_apply_unavailable",
+  "identity_apply_failed",
+  "identity_apply_verification_failed",
   "branch_rule_invalid",
   "remote_sync_failed",
 ] as const;
@@ -409,6 +412,7 @@ export const IDENTITY_AUDIT_ACTION_CODES = [
   "identity_denied",
   "identity_undenied",
   "identity_default_changed",
+  "identity_config_applied",
   "repository_bound",
   "repository_unbound",
 ] as const;

@@ -183,3 +183,101 @@ fn classifies_worktree_config_as_worktree_scope() {
         ConfigScope::Local
     );
 }
+
+#[test]
+fn writing_local_identity_changes_only_the_local_layer() {
+    let repo = TestRepo::new();
+    let before =
+        write_local_identity(&repo.root, "Ada Lovelace", "ada@example.com").expect("write local");
+
+    // 返回的是写入前的本地值，供调用方在回读不一致时回滚。
+    assert_eq!(before.name.as_deref(), Some("GitGuard Test"));
+    assert_eq!(before.email.as_deref(), Some("gitguard@example.invalid"));
+
+    let local = local_identity(&repo.root).expect("read local");
+    assert_eq!(local.name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(local.email.as_deref(), Some("ada@example.com"));
+
+    // 生效身份也跟着变，且新值必须来自 local 层——不能是写进了 global。
+    let effective = effective_identity(&repo.root).expect("read effective");
+    assert_eq!(effective.name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(effective.email.as_deref(), Some("ada@example.com"));
+    assert!(
+        effective
+            .layers
+            .iter()
+            .any(|entry| entry.key == "user.email"
+                && entry.scope == ConfigScope::Local
+                && entry.value == "ada@example.com"),
+        "新值必须来自 local 层"
+    );
+    // 新值只能出现在 local 层；global / system 层即使有同名键也不能被这次写入改动。
+    assert!(
+        !effective
+            .layers
+            .iter()
+            .any(|entry| entry.scope != ConfigScope::Local
+                && (entry.value == "Ada Lovelace" || entry.value == "ada@example.com")),
+        "应用配置的值不得出现在 local 之外"
+    );
+}
+
+#[test]
+fn restore_puts_back_the_previous_local_values() {
+    let repo = TestRepo::new();
+    let before = local_identity(&repo.root).expect("read local");
+    write_local_identity(&repo.root, "Temporary", "temp@example.com").expect("write local");
+    restore_local_identity(&repo.root, &before).expect("restore local");
+    assert_eq!(local_identity(&repo.root).expect("read local"), before);
+}
+
+#[test]
+fn restore_removes_keys_that_were_not_configured_before() {
+    let repo = TestRepo::new();
+    git(
+        &repo.root,
+        &["config", "--local", "--unset-all", "user.name"],
+    );
+    git(
+        &repo.root,
+        &["config", "--local", "--unset-all", "user.email"],
+    );
+    let before = local_identity(&repo.root).expect("read local");
+    assert_eq!(
+        before,
+        LocalIdentity {
+            name: None,
+            email: None
+        }
+    );
+
+    write_local_identity(&repo.root, "Ada", "ada@example.com").expect("write local");
+    restore_local_identity(&repo.root, &before).expect("restore local");
+    assert_eq!(
+        local_identity(&repo.root).expect("read local"),
+        LocalIdentity {
+            name: None,
+            email: None
+        }
+    );
+}
+
+#[test]
+fn write_rejects_invalid_values_without_touching_the_repository() {
+    let repo = TestRepo::new();
+    let before = local_identity(&repo.root).expect("read local");
+
+    for (name, email) in [
+        ("", "ada@example.com"),
+        ("bad\nname", "ada@example.com"),
+        ("Ada", ""),
+        ("Ada", "ada\u{1}@example.com"),
+        (&"a".repeat(121), "ada@example.com"),
+    ] {
+        assert!(
+            write_local_identity(&repo.root, name, email).is_err(),
+            "非法值 {name:?} / {email:?} 必须被拒绝"
+        );
+    }
+    assert_eq!(local_identity(&repo.root).expect("read local"), before);
+}

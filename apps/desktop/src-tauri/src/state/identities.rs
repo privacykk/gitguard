@@ -354,4 +354,166 @@ impl AppState {
             mismatch: status == "git_config_mismatch",
         })
     }
+
+    /// 预览「应用配置」：说明要改哪个仓库、目标层是 `local`、改前 / 改后值与环境变量提醒。
+    ///
+    /// 只读：不写任何 Git 配置。没有生效身份、绑定失效或 Git 配置读不到时返回
+    /// `identity_apply_unavailable`，让界面给出明确原因，而不是展示一份猜出来的差异。
+    pub(crate) fn preview_identity_apply(
+        &self,
+        repository_id: &str,
+    ) -> std::result::Result<IdentityApplyPreviewView, CommandError> {
+        let context = self.identity_apply_context(repository_id)?;
+        self.build_identity_apply_preview(&context)
+    }
+
+    /// 把配置层绑定的身份写入仓库本地 Git 配置。
+    ///
+    /// 顺序固定为「取上下文（重新读配置）→ 写本地配置（失败回滚）→ 回读生效身份 →
+    /// 与预期比对（不一致回滚并报错）→ 记审计事件」。只写 `--local`，不碰
+    /// global / system / worktree 配置，也不碰 remote 与凭据。
+    pub(crate) fn apply_identity_config(
+        &self,
+        repository_id: &str,
+    ) -> std::result::Result<IdentityApplyPreviewView, CommandError> {
+        let context = self.identity_apply_context(repository_id)?;
+        let path = Path::new(&context.path);
+
+        let before = gitguard_git::write_local_identity(path, &context.name, &context.email)
+            .map_err(|error| {
+                warn_line(&format!(
+                    "gitguard: could not apply the identity config in {}: {error}",
+                    context.path
+                ));
+                command_error(ERROR_IDENTITY_APPLY_FAILED)
+            })?;
+
+        // 回读生效身份：worktree 配置、命令行注入等仍可能盖过 local，必须验证。
+        let effective = gitguard_git::effective_identity(path).map_err(|error| {
+            warn_line(&format!(
+                "gitguard: could not verify the identity config in {}: {error}",
+                context.path
+            ));
+            let _ = gitguard_git::restore_local_identity(path, &before);
+            command_error(ERROR_IDENTITY_APPLY_VERIFICATION_FAILED)
+        })?;
+        let matches = effective
+            .name
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| value == context.name)
+            && effective
+                .email
+                .as_deref()
+                .map(gitguard_config::normalize_email)
+                .is_some_and(|value| value == gitguard_config::normalize_email(&context.email));
+
+        if !matches {
+            if let Err(error) = gitguard_git::restore_local_identity(path, &before) {
+                warn_line(&format!(
+                    "gitguard: could not roll back the identity config in {}: {error}",
+                    context.path
+                ));
+            }
+            return Err(command_error(ERROR_IDENTITY_APPLY_VERIFICATION_FAILED));
+        }
+
+        self.record_identity_event(
+            IdentityAuditAction::IdentityConfigApplied,
+            Some(&context.path),
+            Some(repository_id),
+            None,
+        );
+        self.build_identity_apply_preview(&context)
+    }
+
+    /// 「应用配置」需要的上下文：仓库路径与配置层预期的名 / 邮箱。
+    fn identity_apply_context(
+        &self,
+        repository_id: &str,
+    ) -> std::result::Result<IdentityApplyContext, CommandError> {
+        let config = lock(&self.configuration).config.clone();
+        let Some(index) = config
+            .repositories
+            .iter()
+            .position(|repo| repo.repository_id == repository_id)
+        else {
+            return Err(command_error(ERROR_REPOSITORY_NOT_FOUND));
+        };
+        let repo = &config.repositories[index];
+        let (identity, _broken) = gitguard_config::effective_identity(&config, repo);
+        let Some(identity) = identity else {
+            return Err(command_error(ERROR_IDENTITY_APPLY_UNAVAILABLE));
+        };
+        let name = identity.name.trim().to_owned();
+        let email = identity.email.trim().to_owned();
+        if name.is_empty() || email.is_empty() {
+            // 旧数据或被手工改坏的登记记录：不猜，按不可应用处理。
+            return Err(command_error(ERROR_IDENTITY_APPLY_UNAVAILABLE));
+        }
+        let path = repo.canonical_path.clone();
+        Ok(IdentityApplyContext {
+            repository_id: repository_id.to_owned(),
+            path,
+            name,
+            email,
+            config,
+            repo_index: Some(index),
+        })
+    }
+
+    /// 用已取到的上下文构造预览；读 Git 失败时把无法判断的原因交给稳定状态码。
+    fn build_identity_apply_preview(
+        &self,
+        context: &IdentityApplyContext,
+    ) -> std::result::Result<IdentityApplyPreviewView, CommandError> {
+        let path = Path::new(&context.path);
+        let local = gitguard_git::local_identity(path).map_err(|error| {
+            warn_line(&format!(
+                "gitguard: could not read the local identity in {}: {error}",
+                context.path
+            ));
+            command_error(ERROR_IDENTITY_APPLY_UNAVAILABLE)
+        })?;
+        let effective = gitguard_git::effective_identity(path).ok();
+        let actual_pair = effective.as_ref().map(|effective| {
+            (
+                effective.name.as_deref().unwrap_or(""),
+                effective.email.as_deref().unwrap_or(""),
+            )
+        });
+        let repo = context
+            .repo_index
+            .map(|index| &context.config.repositories[index]);
+        let status = match repo {
+            Some(repo) => {
+                gitguard_config::check_identity_config(&context.config, repo, actual_pair).as_str()
+            }
+            None => "indeterminate",
+        };
+        Ok(IdentityApplyPreviewView {
+            repository_id: context.repository_id.clone(),
+            repository_path: context.path.clone(),
+            expected_name: context.name.clone(),
+            expected_email: context.email.clone(),
+            current_name: effective.as_ref().and_then(|value| value.name.clone()),
+            current_email: effective.as_ref().and_then(|value| value.email.clone()),
+            local_name: local.name,
+            local_email: local.email,
+            env_override: effective
+                .as_ref()
+                .is_some_and(|effective| effective.env_override),
+            status,
+        })
+    }
+}
+
+/// 「应用配置」要用的上下文；配置在预览期间保持不变。
+struct IdentityApplyContext {
+    repository_id: String,
+    path: String,
+    name: String,
+    email: String,
+    config: AppConfig,
+    repo_index: Option<usize>,
 }

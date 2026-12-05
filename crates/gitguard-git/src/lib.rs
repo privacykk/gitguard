@@ -18,7 +18,10 @@ mod run;
 mod test_support;
 
 pub use history::{collect_committer_emails, is_ancestor, list_commits, rewrites_remote_history};
-pub use identity::{effective_identity, ConfigScope, EffectiveIdentity, IdentityConfigEntry};
+pub use identity::{
+    effective_identity, local_identity, restore_local_identity, write_local_identity, ConfigScope,
+    EffectiveIdentity, IdentityConfigEntry, LocalIdentity,
+};
 pub use refs::verify_push_preconditions;
 pub use remotes::{fetch_url, list_remotes, push_url, RemoteInfo};
 pub use repo::{hooks_path, repo_canonical_path};

@@ -167,6 +167,30 @@ pub(crate) struct IdentityAuditEventView {
     pub(crate) repository_id: Option<String>,
 }
 
+/// 「应用配置」前的差异预览：目标层固定是仓库本地配置（`--local`）。
+///
+/// 只用于让用户确认要改哪个仓库、改前 / 改后值是什么；写入与否由
+/// `apply_identity_config` 在确认后执行，界面状态不构成任何放行依据。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IdentityApplyPreviewView {
+    pub(crate) repository_id: String,
+    pub(crate) repository_path: String,
+    /// 配置层预期的身份（展示名与提交邮箱）。
+    pub(crate) expected_name: String,
+    pub(crate) expected_email: String,
+    /// Git 实际生效的 `user.name` / `user.email`（读不到时为 `None`）。
+    pub(crate) current_name: Option<String>,
+    pub(crate) current_email: Option<String>,
+    /// 仓库本地配置当前值（写入会覆盖的就是它）。
+    pub(crate) local_name: Option<String>,
+    pub(crate) local_email: Option<String>,
+    /// 存在可能覆盖提交身份的环境变量（只记存在性，不含值）。
+    pub(crate) env_override: bool,
+    /// `check_identity_config` 的稳定状态码（aligned / git_config_mismatch / ...）。
+    pub(crate) status: &'static str,
+}
+
 /// 单条配置变更事件的前端形状。
 ///
 /// 只记录「哪个配置变了」：动作码与对象标签已脱敏，具体取值（超时秒数、

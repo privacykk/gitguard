@@ -142,6 +142,130 @@ pub fn effective_identity(repo_path: &Path) -> Result<EffectiveIdentity> {
     Ok(identity)
 }
 
+/// 仓库本地（`--local`）配置里的提交身份，用于「应用配置」前的展示与失败回滚。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalIdentity {
+    /// 本地配置里的 `user.name`；没有配置时为 `None`。
+    pub name: Option<String>,
+    /// 本地配置里的 `user.email`；没有配置时为 `None`。
+    pub email: Option<String>,
+}
+
+/// 读取仓库本地配置里的 `user.name` / `user.email`（`--local`）。
+///
+/// 只看仓库自己的配置文件，不读 global / system；未配置的键返回 `None`。
+/// Git 读取失败（不是「没有配置」）返回错误，调用方必须按「无法判断」处理。
+pub fn local_identity(repo_path: &Path) -> Result<LocalIdentity> {
+    Ok(LocalIdentity {
+        name: read_local_key(repo_path, "user.name")?,
+        email: read_local_key(repo_path, "user.email")?,
+    })
+}
+
+/// 只在仓库本地配置写入 `user.name` / `user.email`，返回写入前的本地值。
+///
+/// 这是 `gitguard-git` 唯一的写入口，只由桌面端「应用配置」在用户确认后调用：
+/// - 只写 `--local`，绝不碰 global / system / worktree 配置；
+/// - 写入过程中任一步失败都会先尝试把两个键恢复成写入前的值，再返回错误，
+///   避免「改了一半」；
+/// - 值以 `Command` 参数数组传给 Git，不经过 shell。
+pub fn write_local_identity(repo_path: &Path, name: &str, email: &str) -> Result<LocalIdentity> {
+    validate_local_value(name, "user.name", 120)?;
+    validate_local_value(email, "user.email", 254)?;
+
+    let before = local_identity(repo_path)?;
+    if let Err(error) = write_local_key(repo_path, "user.name", name) {
+        // 回滚失败也不掩盖原始错误：调用方拿到的是写入失败，仓库状态由回滚尽力恢复。
+        let _ = restore_local_identity(repo_path, &before);
+        return Err(error);
+    }
+    if let Err(error) = write_local_key(repo_path, "user.email", email) {
+        let _ = restore_local_identity(repo_path, &before);
+        return Err(error);
+    }
+    Ok(before)
+}
+
+/// 把本地身份恢复成给定快照：原本有值就写回，原本没有就删掉该键。
+///
+/// 只用于「应用配置」的失败回滚，不用于修改用户配置本身。
+pub fn restore_local_identity(repo_path: &Path, before: &LocalIdentity) -> Result<()> {
+    restore_local_key(repo_path, "user.name", before.name.as_deref())?;
+    restore_local_key(repo_path, "user.email", before.email.as_deref())
+}
+
+/// 写入边界的形状校验：非空、长度受限、不含控制字符。
+fn validate_local_value(value: &str, key: &str, max_bytes: usize) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > max_bytes || trimmed.chars().any(char::is_control) {
+        return Err(GitGuardError::InvalidInput(format!(
+            "{key} must be non-empty, at most {max_bytes} bytes and free of control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// 读取一个本地配置键；退码 1 表示没有配置，不是错误。
+fn read_local_key(repo_path: &Path, key: &str) -> Result<Option<String>> {
+    let output = run_git(repo_path, &["config", "--local", "--get", key]).map_err(|error| {
+        GitGuardError::Internal(format!("could not read the local {key}: {error}"))
+    })?;
+    if output.status.success() {
+        let value = String::from_utf8(output.stdout).map_err(|_| {
+            GitGuardError::Internal(format!("the local {key} value is not valid UTF-8"))
+        })?;
+        Ok(Some(value.trim().to_owned()))
+    } else if output.status.code() == Some(1) {
+        Ok(None)
+    } else {
+        Err(GitGuardError::Internal(format!(
+            "could not read the local {key}: {}",
+            stderr_text(&output)
+        )))
+    }
+}
+
+/// 写一个本地配置键（替换已有值）。
+fn write_local_key(repo_path: &Path, key: &str, value: &str) -> Result<()> {
+    let output = run_git(
+        repo_path,
+        &["config", "--local", "--replace-all", key, value],
+    )
+    .map_err(|error| {
+        GitGuardError::Internal(format!("could not write the local {key}: {error}"))
+    })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(GitGuardError::Internal(format!(
+            "could not write the local {key}: {}",
+            stderr_text(&output)
+        )))
+    }
+}
+
+/// 把本地键恢复成快照值；快照为空时删除该键（`--unset-all` 退码 5 表示本来就不存在）。
+fn restore_local_key(repo_path: &Path, key: &str, value: Option<&str>) -> Result<()> {
+    match value {
+        Some(value) => write_local_key(repo_path, key, value),
+        None => {
+            let output = run_git(repo_path, &["config", "--local", "--unset-all", key]).map_err(
+                |error| {
+                    GitGuardError::Internal(format!("could not remove the local {key}: {error}"))
+                },
+            )?;
+            if output.status.success() || output.status.code() == Some(5) {
+                Ok(())
+            } else {
+                Err(GitGuardError::Internal(format!(
+                    "could not remove the local {key}: {}",
+                    stderr_text(&output)
+                )))
+            }
+        }
+    }
+}
+
 /// `git config` 的身份配置匹配模式：只取 `user.name` / `user.email`。
 const IDENTITY_CONFIG_PATTERN: &str = "^user\\.(name|email)$";
 

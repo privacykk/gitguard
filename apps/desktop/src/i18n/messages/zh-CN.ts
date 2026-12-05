@@ -253,6 +253,21 @@ const zhCN = {
       "无法读取该仓库的 Git 配置，结论按「无法判断」处理，不代表配置正常。",
     inspectBoundaryHint:
       "检测是只读的：不写入 Git 配置、不做网络探测（不跑 ssh -T / git ls-remote），也不参与推送放行判断。",
+    applyTitle: "应用配置",
+    applyHint:
+      "把配置层绑定的身份写入该仓库的本地 Git 配置（只写 user.name / user.email）；写入前展示改前 / 改后值，写后回读，不一致会回滚。",
+    applyButton: "应用配置…",
+    previewing: "正在读取差异…",
+    applyTarget: "目标层：仓库本地配置（local）",
+    applyExpected: "将写入",
+    applyBefore: "本地当前值",
+    applyCurrent: "Git 实际生效",
+    applyNotConfigured: "未配置",
+    applyEnvWarning:
+      "检测到 Git 身份相关环境变量：实际提交可能被覆盖，应用配置无法改变环境变量。",
+    applyConfirm: "确认写入",
+    applyCancel: "取消",
+    applyDone: "已与配置层预期一致。",
     noExpectedIdentity:
       "当前没有生效身份（未绑定，或继承模式下未设全局默认）。",
     pushUrlLabel: "Push URL",
@@ -374,6 +389,7 @@ const zhCN = {
       identity_denied: "禁止身份推送",
       identity_undenied: "解除身份禁止",
       identity_default_changed: "修改默认身份",
+      identity_config_applied: "应用身份配置",
       repository_bound: "仓库绑定身份",
       repository_unbound: "仓库解除绑定",
       unknown: "未知变更",
@@ -492,6 +508,11 @@ const zhCN = {
     identity_invalid: "身份的名称或邮箱不合法，未保存。",
     identity_not_found: "找不到该身份，可能已被删除。",
     identity_in_use: "该身份正被仓库显式绑定或是全局默认身份，未删除。",
+    identity_apply_unavailable:
+      "当前没有可应用的身份（未绑定、绑定失效或读不到 Git 配置）。",
+    identity_apply_failed: "写入仓库本地 Git 配置失败，已尝试回滚。",
+    identity_apply_verification_failed:
+      "写入后回读不一致，已回滚；请检查 worktree 配置或手动改过的 Git 配置。",
     branch_rule_invalid:
       "分支规则不合法（模式为空、含禁止字符或决策取值未知）。",
     remote_sync_failed: "无法读取仓库的 remote，快照未刷新。",
@@ -526,6 +547,12 @@ const zhCN = {
       identity_not_found: "刷新身份列表；该身份可能已在其它窗口被删除。",
       identity_in_use:
         "先在删除弹窗里选一个接管绑定的身份，或到安全策略页把这些仓库改为继承/解绑。",
+      identity_apply_unavailable:
+        "先在安全策略页绑定一个启用的身份（或设置全局默认），再重试。",
+      identity_apply_failed:
+        "确认仓库的 .git/config 可写，然后重试；失败不会留下部分改动。",
+      identity_apply_verification_failed:
+        "检查该仓库是否启用了 worktree 配置覆盖 user.name / user.email；处理后重试。",
       branch_rule_invalid:
         "模式不能为空或过长，且不得含空白、控制字符、花括号与反斜杠；决策只选允许/拒绝/确认。",
       remote_sync_failed:

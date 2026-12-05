@@ -350,3 +350,165 @@ fn inspect_identity_config_is_read_only_and_reports_the_effective_layer() {
         Err(error) if error.code == ERROR_REPOSITORY_NOT_FOUND
     ));
 }
+
+#[test]
+fn applying_an_identity_writes_only_the_repository_local_config() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+    let repo = TestRepo::new();
+    let cli = temp.path().join("gitguard");
+    fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+    let view = state
+        .add_repository(&repo.root, &cli, true)
+        .expect("repository should be added");
+    let identity = state
+        .save_identity(
+            None,
+            "work".into(),
+            "Ada Lovelace".into(),
+            "ada@example.com".into(),
+        )
+        .expect("save identity");
+    state
+        .set_repo_binding(
+            &view.repository_id,
+            BindingMode::Explicit,
+            Some(identity.identity_id.clone()),
+        )
+        .expect("bind identity");
+
+    // 预览只读：给出目标层与改前 / 改后值，此刻还没有写任何 Git 配置。
+    let preview = state
+        .preview_identity_apply(&view.repository_id)
+        .expect("preview the apply");
+    assert_eq!(preview.expected_name, "Ada Lovelace");
+    assert_eq!(preview.expected_email, "ada@example.com");
+    assert_eq!(
+        preview.repository_path,
+        repo.root
+            .canonicalize()
+            .expect("canonicalize the test repository")
+            .to_string_lossy()
+    );
+    assert_eq!(preview.status, "git_config_mismatch");
+    assert_eq!(
+        String::from_utf8(try_git(&repo.root, &["config", "--local", "--get", "user.name"]).stdout)
+            .expect("UTF-8 stdout")
+            .trim(),
+        "",
+        "预览不得写入 Git 配置"
+    );
+
+    let applied = state
+        .apply_identity_config(&view.repository_id)
+        .expect("apply the identity");
+    assert_eq!(applied.local_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(applied.local_email.as_deref(), Some("ada@example.com"));
+    assert_eq!(applied.current_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(applied.status, "aligned");
+
+    // 只写仓库本地配置，且是 `user.name` / `user.email` 这两个键。
+    assert_eq!(
+        git_stdout(&repo.root, &["config", "--local", "--get", "user.name"]).trim(),
+        "Ada Lovelace"
+    );
+    assert_eq!(
+        git_stdout(&repo.root, &["config", "--local", "--get", "user.email"]).trim(),
+        "ada@example.com"
+    );
+
+    // 应用配置在身份审计里留一条稳定事件。
+    let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit");
+    assert!(
+        tail.identity_events
+            .iter()
+            .any(|event| event.action.as_str() == "identity_config_applied"),
+        "应用配置应写入身份审计事件"
+    );
+    assert_eq!(
+        tail.config_events.len(),
+        1,
+        "只有 hook_installed 一条配置事件"
+    );
+}
+
+#[test]
+fn applying_without_an_expected_identity_is_unavailable() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+    let repo = TestRepo::new();
+    let cli = temp.path().join("gitguard");
+    fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+    let view = state
+        .add_repository(&repo.root, &cli, true)
+        .expect("repository should be added");
+
+    // 继承模式 + 没有全局默认身份 = 没有可应用的对象。
+    assert!(matches!(
+        state.preview_identity_apply(&view.repository_id),
+        Err(error) if error.code == ERROR_IDENTITY_APPLY_UNAVAILABLE
+    ));
+    assert!(matches!(
+        state.apply_identity_config(&view.repository_id),
+        Err(error) if error.code == ERROR_IDENTITY_APPLY_UNAVAILABLE
+    ));
+    // 未知仓库优先报 repository_not_found。
+    assert!(matches!(
+        state.apply_identity_config("ghost"),
+        Err(error) if error.code == ERROR_REPOSITORY_NOT_FOUND
+    ));
+}
+
+#[test]
+fn a_worktree_override_makes_apply_fail_and_rolls_the_local_values_back() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+    let repo = TestRepo::new();
+    let cli = temp.path().join("gitguard");
+    fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+    let view = state
+        .add_repository(&repo.root, &cli, true)
+        .expect("repository should be added");
+    let identity = state
+        .save_identity(None, String::new(), "Ada".into(), "ada@example.com".into())
+        .expect("save identity");
+    state
+        .set_repo_binding(
+            &view.repository_id,
+            BindingMode::Explicit,
+            Some(identity.identity_id.clone()),
+        )
+        .expect("bind identity");
+
+    // worktree 配置的优先级高于 local：写 local 之后回读仍不一致。
+    git(
+        &repo.root,
+        &["config", "--local", "extensions.worktreeConfig", "true"],
+    );
+    git(
+        &repo.root,
+        &["config", "--worktree", "user.name", "Worktree Override"],
+    );
+
+    assert!(matches!(
+        state.apply_identity_config(&view.repository_id),
+        Err(error) if error.code == ERROR_IDENTITY_APPLY_VERIFICATION_FAILED
+    ));
+    // 失败必须回滚：local 键恢复成写入前的状态（原本没有配置）。
+    assert_eq!(
+        gitguard_git::local_identity(&repo.root).expect("read local identity"),
+        gitguard_git::LocalIdentity {
+            name: None,
+            email: None,
+        }
+    );
+    // 失败不写审计事件。
+    let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit");
+    assert!(
+        !tail
+            .identity_events
+            .iter()
+            .any(|event| event.action.as_str() == "identity_config_applied"),
+        "失败的写入不得记录为已应用"
+    );
+}

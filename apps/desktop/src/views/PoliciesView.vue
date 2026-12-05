@@ -33,6 +33,7 @@ import {
   toRepoIdentityStatusTone,
   type BindingModeCode,
 } from "../statusCodes";
+import type { IdentityApplyPreview } from "../api";
 import type { AppView } from "../navigation";
 
 const props = defineProps<{
@@ -42,6 +43,10 @@ const props = defineProps<{
   identityConfigs: Record<string, IdentityConfig>;
   /** 正在检测的仓库 id；同一时间只允许一个读取，避免堆叠 Git 子进程。 */
   inspectingRepositoryId: string | null;
+  /** 「应用配置」的差异预览（仓库 id → 预览）；只读，确认前不写 Git 配置。 */
+  identityApplyPreviews: Record<string, IdentityApplyPreview>;
+  previewingRepositoryId: string | null;
+  applyingRepositoryId: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -56,6 +61,9 @@ const emit = defineEmits<{
   setBranchRules: [repositoryId: string, rules: BranchRule[]];
   syncRemotes: [repositoryId: string];
   inspectIdentityConfig: [repositoryId: string];
+  previewIdentityApply: [repositoryId: string];
+  applyIdentityConfig: [repositoryId: string];
+  cancelIdentityApply: [repositoryId: string];
   navigate: [view: AppView];
 }>();
 
@@ -192,6 +200,28 @@ function formatIdentity(fields: IdentityFields | null): string {
   const email =
     fields.email === null || fields.email === "" ? t("common.none") : fields.email;
   return `${name} <${email}>`;
+}
+
+/**
+ * 「应用配置」按钮是否可用：没有生效身份（未绑定 / 绑定失效）时直接禁用，
+ * 避免点了才报错；未知状态允许尝试，由后端给出稳定原因码。
+ */
+function applyDisabled(repositoryId: string, identityStatus: string): boolean {
+  return (
+    props.busy ||
+    props.previewingRepositoryId !== null ||
+    props.applyingRepositoryId !== null ||
+    identityStatus === "unbound" ||
+    identityStatus === "binding_broken"
+  );
+}
+
+/** 本地当前值的展示：两个键都没有配置时显示「未配置」。 */
+function formatLocalIdentity(preview: IdentityApplyPreview): string {
+  if (preview.localName === null && preview.localEmail === null) {
+    return t("policies.applyNotConfigured");
+  }
+  return `${preview.localName ?? "—"} <${preview.localEmail ?? "—"}>`;
 }
 </script>
 
@@ -487,6 +517,103 @@ function formatIdentity(fields: IdentityFields | null): string {
               <p class="m-0 text-caption leading-relaxed text-ink-subtle">
                 {{ t("policies.inspectBoundaryHint") }}
               </p>
+            </div>
+
+            <div
+              class="grid gap-2 rounded-lg border border-line bg-canvas/40 p-3"
+              data-identity-apply
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="m-0 text-meta font-medium text-ink">
+                  {{ t("policies.applyTitle") }}
+                </p>
+                <el-button
+                  size="small"
+                  :disabled="applyDisabled(repository.repositoryId, repository.identityStatus)"
+                  :loading="previewingRepositoryId === repository.repositoryId"
+                  data-apply-preview
+                  @click="emit('previewIdentityApply', repository.repositoryId)"
+                >
+                  {{ previewingRepositoryId === repository.repositoryId ? t("policies.previewing") : t("policies.applyButton") }}
+                </el-button>
+              </div>
+              <p class="m-0 text-caption leading-relaxed text-ink-muted">
+                {{ t("policies.applyHint") }}
+              </p>
+
+              <div
+                v-if="identityApplyPreviews[repository.repositoryId]"
+                class="grid gap-1.5"
+                data-apply-preview-panel
+              >
+                <p
+                  class="m-0 text-caption text-ink-muted"
+                  data-apply-target
+                >
+                  {{ t("policies.applyTarget") }}
+                </p>
+                <p
+                  class="m-0 text-caption text-ink-muted"
+                  data-apply-expected
+                >
+                  {{ t("policies.applyExpected") }}{{ t("common.labelSeparator") }}{{
+                    identityApplyPreviews[repository.repositoryId].expectedName
+                  }} &lt;{{ identityApplyPreviews[repository.repositoryId].expectedEmail }}&gt;
+                </p>
+                <p
+                  class="m-0 text-caption text-ink-muted"
+                  data-apply-before
+                >
+                  {{ t("policies.applyBefore") }}{{ t("common.labelSeparator") }}{{
+                    formatLocalIdentity(identityApplyPreviews[repository.repositoryId])
+                  }}
+                </p>
+                <p
+                  class="m-0 text-caption text-ink-muted"
+                  data-apply-current
+                >
+                  {{ t("policies.applyCurrent") }}{{ t("common.labelSeparator") }}{{
+                    formatIdentity({
+                      name: identityApplyPreviews[repository.repositoryId].currentName,
+                      email: identityApplyPreviews[repository.repositoryId].currentEmail,
+                    })
+                  }}
+                </p>
+                <p
+                  v-if="identityApplyPreviews[repository.repositoryId].envOverride"
+                  class="m-0 text-caption leading-relaxed text-ink-muted"
+                  data-apply-env
+                >
+                  {{ t("policies.applyEnvWarning") }}
+                </p>
+                <div class="flex flex-wrap gap-2">
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :disabled="busy || applyingRepositoryId !== null"
+                    :loading="applyingRepositoryId === repository.repositoryId"
+                    data-apply-confirm
+                    @click="emit('applyIdentityConfig', repository.repositoryId)"
+                  >
+                    {{ t("policies.applyConfirm") }}
+                  </el-button>
+                  <el-button
+                    size="small"
+                    :disabled="applyingRepositoryId !== null"
+                    data-apply-cancel
+                    @click="emit('cancelIdentityApply', repository.repositoryId)"
+                  >
+                    {{ t("policies.applyCancel") }}
+                  </el-button>
+                </div>
+                <p
+                  v-if="identityApplyPreviews[repository.repositoryId].status === 'aligned'"
+                  class="m-0 text-caption text-success-600"
+                  data-apply-done
+                >
+                  {{ t("policies.applyDone") }}
+                </p>
+              </div>
             </div>
 
             <div class="grid gap-1.5">

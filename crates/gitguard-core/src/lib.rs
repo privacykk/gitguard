@@ -72,9 +72,11 @@ impl RefUpdate {
 }
 
 /// Git 用「全零 OID」表示该位置没有对象。
-/// 空字符串不算全零，避免把非法输入误判为创建或删除。
+///
+/// 只有 40 位（SHA-1）或 64 位（SHA-256）的全零串才算全零：空字符串、`"0"`
+/// 这类长度不对的串都不算，避免把非法输入误判为创建或删除。
 fn is_zero_oid(oid: &str) -> bool {
-    !oid.is_empty() && oid.bytes().all(|byte| byte == b'0')
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte == b'0')
 }
 
 /// IPC 推送确认请求：Hook 发送给桌面端，包含本次 push 的全部上下文。
@@ -152,7 +154,7 @@ pub enum GitGuardError {
     InvalidInput(String),
     /// 策略无法给出结论（故障或显式不可用）→ 退出码 4，push 必须被拒绝。
     PolicyUnavailable(String),
-    /// stdin/stderr 读写失败 → 退出码 5。
+    /// I/O 与进程执行错误（stdin/stderr 读写、配置读写、Git 进程无法启动等）→ 退出码 5。
     Io(String),
     /// 未分类的内部错误 → 退出码 6。
     Internal(String),
@@ -196,7 +198,7 @@ pub enum CliExitCode {
     InvalidInput = 3,
     /// 策略不可用。
     PolicyUnavailable = 4,
-    /// stdin/stderr I/O 错误。
+    /// I/O 与进程执行错误。
     IoError = 5,
     /// 内部错误。
     InternalError = 6,
@@ -235,6 +237,36 @@ mod tests {
         };
         assert!(update.is_creation());
         assert!(!update.is_deletion());
+    }
+
+    #[test]
+    fn zero_oid_requires_a_full_object_id() {
+        let oid = "a".repeat(40);
+        let mut update = RefUpdate {
+            local_ref: "refs/heads/main".into(),
+            local_oid: oid.clone(),
+            remote_ref: "refs/heads/main".into(),
+            remote_oid: oid,
+        };
+
+        // 长度不对的全零串不是「没有对象」：`"0"`、`"00"` 不能判成创建/删除。
+        for short in ["0", "00", ""] {
+            let candidate = RefUpdate {
+                local_oid: short.into(),
+                remote_oid: short.into(),
+                ..update.clone()
+            };
+            assert!(!candidate.is_deletion(), "{short:?} 不应判为删除");
+            assert!(!candidate.is_creation(), "{short:?} 不应判为创建");
+        }
+
+        // 40 位与 64 位的全零串才是「没有对象」。
+        for full in ["0".repeat(40), "0".repeat(64)] {
+            update.local_oid = full.clone();
+            update.remote_oid = full;
+            assert!(update.is_deletion());
+            assert!(update.is_creation());
+        }
     }
 
     #[test]

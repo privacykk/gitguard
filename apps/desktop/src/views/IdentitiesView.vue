@@ -5,21 +5,19 @@
  * 界面只发命令并展示后端返回的配置；是否放行始终由 Rust 策略层判断。
  * 「禁止推送」开关只写入全局禁止清单，真正的拒绝发生在策略求值时。
  * 状态（启用/停用）、默认身份与引用面都是配置层概念：它们不写 Git 配置。
+ * 列表行、表单与「接管绑定」面板拆到 `components/identities/`。
  */
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { Identity, Settings } from "../api";
-import {
-  toIdentityStatusMessageKey,
-  toIdentityStatusTone,
-  type StatusTone,
-} from "../statusCodes";
+import IdentityEditor from "../components/identities/IdentityEditor.vue";
+import IdentityReplaceDialog from "../components/identities/IdentityReplaceDialog.vue";
+import IdentityRow from "../components/identities/IdentityRow.vue";
+import { identityTitle } from "../components/identities/identityTitle";
 import CardGrid from "../components/ui/CardGrid.vue";
 import EmptyPanel from "../components/ui/EmptyPanel.vue";
 import NoticeBanner from "../components/ui/NoticeBanner.vue";
 import PageHeader from "../components/ui/PageHeader.vue";
-import SettingRow from "../components/ui/SettingRow.vue";
-import StatusTag from "../components/ui/StatusTag.vue";
 import SurfaceCard from "../components/ui/SurfaceCard.vue";
 
 const props = defineProps<{
@@ -67,27 +65,6 @@ const isEditing = computed(() => editingId.value !== null);
 const editingIdentity = computed(() =>
   identities.value.find((identity) => identity.identityId === editingId.value) ?? null,
 );
-const canSave = computed(
-  () => nameInput.value.trim().length > 0 && emailInput.value.trim().length > 0,
-);
-/** 能接管的身份：已启用、不是待删除的那个。 */
-const replacementCandidates = computed(() => {
-  const pending = pendingRemoval.value;
-  if (pending === null) {
-    return [];
-  }
-  return identities.value.filter(
-    (identity) => identity.status === "active" && identity.identityId !== pending.identityId,
-  );
-});
-/** 被引用或本身就是默认身份时，删除必须先拿到一个接管者。 */
-const removalNeedsReplacement = computed(() => {
-  const pending = pendingRemoval.value;
-  return pending !== null && (pending.referencedRepoCount > 0 || pending.isDefault);
-});
-const canConfirmRemoval = computed(
-  () => !removalNeedsReplacement.value || replacementId.value !== "",
-);
 
 function startCreate(): void {
   editingId.value = null;
@@ -107,52 +84,51 @@ function cancelEdit(): void {
   startCreate();
 }
 
-function submit(): void {
-  if (!canSave.value || props.busy) {
-    return;
-  }
-  emit(
-    "saveIdentity",
-    editingId.value,
-    labelInput.value.trim(),
-    nameInput.value.trim(),
-    emailInput.value.trim(),
-  );
+function submit(label: string, name: string, email: string): void {
+  emit("saveIdentity", editingId.value, label, name, email);
   // 成功后 App.vue 会重载设置；这里只在提交后把表单复位为「新增」模式。
   if (editingId.value !== null) {
     startCreate();
   }
 }
 
+function updateLabel(value: string): void {
+  labelInput.value = value;
+}
+
+function updateName(value: string): void {
+  nameInput.value = value;
+}
+
+function updateEmail(value: string): void {
+  emailInput.value = value;
+}
+
 /** 开关只发出请求，真实禁止状态始终来自 Rust 返回的配置。 */
-function requestDenied(identityId: string, denied: string | number | boolean): void {
-  if (typeof denied !== "boolean") {
-    return;
-  }
+function requestDenied(identityId: string, denied: boolean): void {
   emit("setDenied", identityId, denied);
 }
 
 function requestStatus(identity: Identity): void {
-  if (props.busy) {
-    return;
-  }
-  emit("setStatus", identity.identityId, identity.status === "active" ? "disabled" : "active");
+  emit(
+    "setStatus",
+    identity.identityId,
+    identity.status === "active" ? "disabled" : "active",
+  );
 }
 
 function requestDefault(identity: Identity): void {
-  if (props.busy) {
-    return;
-  }
   emit("setDefault", identity.isDefault ? null : identity.identityId);
 }
 
-/** 打开删除确认；需要换绑时先选一个接管身份。 */
+/** 打开删除确认；需要换绑时由面板先选一个接管身份。 */
 function requestRemove(identity: Identity): void {
-  if (props.busy) {
-    return;
-  }
   pendingRemoval.value = identity;
   replacementId.value = "";
+}
+
+function updateReplacement(value: string): void {
+  replacementId.value = value;
 }
 
 function cancelRemove(): void {
@@ -160,34 +136,16 @@ function cancelRemove(): void {
   replacementId.value = "";
 }
 
-function confirmRemove(): void {
+function confirmRemove(nextReplacement: string | null): void {
   const pending = pendingRemoval.value;
-  if (pending === null || props.busy || !canConfirmRemoval.value) {
+  if (pending === null) {
     return;
   }
-  emit(
-    "removeIdentity",
-    pending.identityId,
-    removalNeedsReplacement.value ? replacementId.value : null,
-  );
+  emit("removeIdentity", pending.identityId, nextReplacement);
   if (editingId.value === pending.identityId) {
     startCreate();
   }
   cancelRemove();
-}
-
-/** 身份在界面上的可读名字：优先展示名，其次 Git 用户名。 */
-function identityTitle(identity: Identity): string {
-  return identity.label || identity.name;
-}
-
-/** 列表行上的状态文案与色调；未知状态按「已停用」展示，不猜成可用。 */
-function statusLabel(identity: Identity): string {
-  return t(toIdentityStatusMessageKey(identity.status));
-}
-
-function statusTone(identity: Identity): StatusTone {
-  return toIdentityStatusTone(identity.status);
 }
 </script>
 
@@ -212,101 +170,17 @@ function statusTone(identity: Identity): StatusTone {
           v-if="identities.length > 0"
           class="m-0 grid list-none gap-2 p-0"
         >
-          <li
+          <IdentityRow
             v-for="identity in identities"
             :key="identity.identityId"
-            class="grid gap-2 rounded-lg border border-line-soft bg-canvas/40 p-3"
-            data-identity-row
-          >
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <div class="min-w-0">
-                <p class="m-0 flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
-                  {{ identityTitle(identity) }}
-                  <StatusTag
-                    :label="statusLabel(identity)"
-                    :tone="statusTone(identity)"
-                    data-identity-status
-                  />
-                  <StatusTag
-                    v-if="identity.isDefault"
-                    :label="t('identities.defaultTag')"
-                    tone="info"
-                    data-identity-default-tag
-                  />
-                  <el-tag
-                    :type="identity.denied ? 'danger' : 'success'"
-                    size="small"
-                    effect="plain"
-                    round
-                    disable-transitions
-                  >
-                    {{ identity.denied ? t("identities.deniedTag") : t("identities.allowedTag") }}
-                  </el-tag>
-                </p>
-                <p class="mt-1 text-caption text-ink-muted">
-                  {{ identity.name }} &lt;{{ identity.email }}&gt;
-                </p>
-                <p
-                  class="mt-0.5 text-caption text-ink-subtle"
-                  data-identity-references
-                >
-                  {{
-                    identity.referencedRepoCount > 0
-                      ? t("identities.referencedCount", { count: identity.referencedRepoCount })
-                      : t("identities.unreferenced")
-                  }}
-                </p>
-              </div>
-              <div class="flex shrink-0 flex-wrap items-center gap-2">
-                <el-button
-                  size="small"
-                  :disabled="busy"
-                  data-identity-edit
-                  @click="startEdit(identity)"
-                >
-                  {{ t("identities.editButton") }}
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="busy"
-                  data-identity-default
-                  @click="requestDefault(identity)"
-                >
-                  {{ identity.isDefault ? t("identities.unsetDefaultButton") : t("identities.setDefaultButton") }}
-                </el-button>
-                <el-button
-                  size="small"
-                  :disabled="busy"
-                  data-identity-toggle-status
-                  @click="requestStatus(identity)"
-                >
-                  {{ identity.status === "active" ? t("identities.disableButton") : t("identities.enableButton") }}
-                </el-button>
-                <el-button
-                  size="small"
-                  type="danger"
-                  plain
-                  :disabled="busy"
-                  data-identity-remove
-                  @click="requestRemove(identity)"
-                >
-                  {{ t("identities.deleteButton") }}
-                </el-button>
-              </div>
-            </div>
-            <SettingRow
-              class="border-t border-line-soft pt-2"
-              :label="t('identities.denyLabel')"
-            >
-              <el-switch
-                :model-value="identity.denied"
-                :disabled="busy"
-                :aria-label="t('identities.denyLabel')"
-                data-identity-deny
-                @update:model-value="requestDenied(identity.identityId, $event)"
-              />
-            </SettingRow>
-          </li>
+            :identity="identity"
+            :busy="busy"
+            @edit="startEdit"
+            @toggle-default="requestDefault"
+            @toggle-status="requestStatus"
+            @remove="requestRemove"
+            @denied="requestDenied"
+          />
         </ul>
         <EmptyPanel
           v-else-if="!settingsReady"
@@ -317,82 +191,16 @@ function statusTone(identity: Identity): StatusTone {
           :title="t('identities.empty')"
         />
 
-        <div
+        <IdentityReplaceDialog
           v-if="pendingRemoval"
-          class="mt-3 grid gap-2 rounded-lg border border-line bg-canvas/40 p-3"
-          data-identity-replace
-        >
-          <p class="m-0 text-meta font-medium text-ink">
-            {{
-              removalNeedsReplacement
-                ? t("identities.replaceTitle")
-                : identityTitle(pendingRemoval)
-            }}
-          </p>
-          <p
-            class="m-0 text-caption leading-relaxed text-ink-muted"
-            data-identity-replace-hint
-          >
-            {{
-              removalNeedsReplacement
-                ? t("identities.replaceHint")
-                : t("identities.deleteHint")
-            }}
-          </p>
-
-          <label
-            v-if="removalNeedsReplacement"
-            class="grid gap-1.5"
-            for="identity-replacement"
-          >
-            <span class="text-meta font-medium text-ink">
-              {{ t("identities.replaceLabel") }}
-            </span>
-            <el-select
-              id="identity-replacement"
-              v-model="replacementId"
-              :placeholder="t('identities.replacePlaceholder')"
-              :disabled="busy || replacementCandidates.length === 0"
-              class="w-full"
-              data-identity-replace-select
-            >
-              <el-option
-                v-for="candidate in replacementCandidates"
-                :key="candidate.identityId"
-                :label="`${identityTitle(candidate)} <${candidate.email}>`"
-                :value="candidate.identityId"
-                :data-identity-replace-option="candidate.identityId"
-              />
-            </el-select>
-          </label>
-          <p
-            v-if="removalNeedsReplacement && replacementCandidates.length === 0"
-            class="m-0 text-caption text-ink-subtle"
-            data-identity-replace-empty
-          >
-            {{ t("identities.replaceNoCandidate") }}
-          </p>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <el-button
-              type="danger"
-              size="small"
-              :disabled="busy || !canConfirmRemoval"
-              data-identity-replace-confirm
-              @click="confirmRemove"
-            >
-              {{ t("identities.replaceConfirm") }}
-            </el-button>
-            <el-button
-              size="small"
-              :disabled="busy"
-              data-identity-replace-cancel
-              @click="cancelRemove"
-            >
-              {{ t("identities.replaceCancel") }}
-            </el-button>
-          </div>
-        </div>
+          :pending="pendingRemoval"
+          :identities="identities"
+          :replacement-id="replacementId"
+          :busy="busy"
+          @update-replacement-id="updateReplacement"
+          @confirm="confirmRemove"
+          @cancel="cancelRemove"
+        />
 
         <p
           v-if="identities.length > 0"
@@ -415,104 +223,19 @@ function statusTone(identity: Identity): StatusTone {
         </p>
       </SurfaceCard>
 
-      <SurfaceCard :title="isEditing ? t('identities.editTitle') : t('identities.addTitle')">
-        <form
-          class="grid gap-3"
-          data-identity-form
-          @submit.prevent="submit"
-        >
-          <label
-            class="grid gap-1.5"
-            for="identity-label"
-          >
-            <span class="text-meta font-medium text-ink">
-              {{ t("identities.labelLabel") }}
-            </span>
-            <el-input
-              id="identity-label"
-              v-model="labelInput"
-              :placeholder="t('identities.labelPlaceholder')"
-              :disabled="busy"
-              clearable
-              spellcheck="false"
-              autocomplete="off"
-            />
-          </label>
-
-          <label
-            class="grid gap-1.5"
-            for="identity-name"
-          >
-            <span class="text-meta font-medium text-ink">
-              {{ t("identities.nameLabel") }}
-            </span>
-            <el-input
-              id="identity-name"
-              v-model="nameInput"
-              :placeholder="t('identities.namePlaceholder')"
-              :disabled="busy"
-              clearable
-              spellcheck="false"
-              autocomplete="off"
-            />
-          </label>
-
-          <label
-            class="grid gap-1.5"
-            for="identity-email"
-          >
-            <span class="text-meta font-medium text-ink">
-              {{ t("identities.emailLabel") }}
-            </span>
-            <el-input
-              id="identity-email"
-              v-model="emailInput"
-              :placeholder="t('identities.emailPlaceholder')"
-              :disabled="busy"
-              clearable
-              spellcheck="false"
-              autocomplete="off"
-            />
-          </label>
-
-          <div class="flex flex-wrap items-center gap-2">
-            <el-button
-              type="primary"
-              native-type="submit"
-              :disabled="!canSave || busy"
-              :loading="busy"
-              data-identity-save
-            >
-              {{ busy ? t("identities.saving") : isEditing ? t("identities.saveButton") : t("identities.createButton") }}
-            </el-button>
-            <el-button
-              v-if="isEditing"
-              :disabled="busy"
-              data-identity-cancel
-              @click="cancelEdit"
-            >
-              {{ t("identities.cancelButton") }}
-            </el-button>
-          </div>
-
-          <p class="m-0 text-caption leading-relaxed text-ink-muted">
-            {{ t("identities.emailHint") }}
-          </p>
-          <p
-            v-if="isEditing && editingIdentity"
-            class="m-0 text-caption leading-relaxed text-ink-muted"
-            data-identity-impact
-          >
-            {{ t("identities.editImpactHint", { count: editingIdentity.referencedRepoCount }) }}
-          </p>
-          <p
-            v-if="isEditing"
-            class="m-0 text-caption leading-relaxed text-ink-muted"
-          >
-            {{ t("identities.deleteHint") }}
-          </p>
-        </form>
-      </SurfaceCard>
+      <IdentityEditor
+        :label="labelInput"
+        :name="nameInput"
+        :email="emailInput"
+        :busy="busy"
+        :is-editing="isEditing"
+        :editing-identity="editingIdentity"
+        @update-label="updateLabel"
+        @update-name="updateName"
+        @update-email="updateEmail"
+        @save="submit"
+        @cancel="cancelEdit"
+      />
 
       <SurfaceCard
         :title="t('identities.boundaryTitle')"

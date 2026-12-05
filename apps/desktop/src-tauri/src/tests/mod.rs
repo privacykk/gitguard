@@ -106,7 +106,7 @@ pub(crate) fn preview_request(
 /// 往状态里放一条待确认请求，返回等待决定的一端；`deadline` 用于模拟超时。
 pub(crate) fn insert_pending(
     state: &AppState,
-    deadline: Instant,
+    deadline: SystemTime,
 ) -> mpsc::Receiver<ConfirmationDecision> {
     let request = preview_request(
         Path::new("/tmp/example-repository"),
@@ -121,7 +121,7 @@ pub(crate) fn insert_pending(
 pub(crate) fn insert_pending_request(
     state: &AppState,
     request: PushConfirmationRequest,
-    deadline: Instant,
+    deadline: SystemTime,
 ) -> mpsc::Receiver<ConfirmationDecision> {
     let (decision_tx, decision_rx) = mpsc::channel();
     let view = PushConfirmationView {

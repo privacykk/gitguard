@@ -6,7 +6,7 @@
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use std::sync::mpsc::{self, RecvTimeoutError};
 pub(crate) use std::sync::{Arc, Mutex, MutexGuard};
-pub(crate) use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub(crate) use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) use gitguard_audit::{IdentityAuditAction, IdentityAuditEvent};
 pub(crate) use gitguard_config::{

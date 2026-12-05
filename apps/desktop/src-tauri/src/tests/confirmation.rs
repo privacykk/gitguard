@@ -1,5 +1,7 @@
 //! 待确认请求：视图契约、确认/取消、截止时间与 yes 校验。
 
+use std::time::Instant;
+
 use super::*;
 
 #[test]
@@ -57,7 +59,7 @@ fn confirming_after_the_deadline_is_refused() {
     // 否则界面提示「原 git push 将继续」，而实际推送早已被拒绝。
     let temp = tempfile::tempdir().expect("create temporary directory");
     let state = temp_state(&temp);
-    let decisions = insert_pending(&state, Instant::now() - Duration::from_millis(1));
+    let decisions = insert_pending(&state, SystemTime::now() - Duration::from_millis(1));
 
     assert!(matches!(
         state.confirm_push("request-1", "yes"),
@@ -84,7 +86,7 @@ fn the_desktop_stops_waiting_before_the_cli_gives_up() {
 #[test]
 fn the_confirmation_budget_is_anchored_at_the_entry_time() {
     // 预览构建的时间从同一份预算里扣：剩余秒数只会变少，扣成 0 不 panic。
-    let started = Instant::now();
+    let started = SystemTime::now();
     let deadline = started + confirmation_wait_budget(60);
 
     assert_eq!(remaining_timeout_seconds(deadline, started), 59);
@@ -176,7 +178,10 @@ fn a_preview_slower_than_the_budget_can_no_longer_be_confirmed() {
     let mut response = None;
     for _ in 0..2000 {
         let alive = lock(&state.pending).as_ref().and_then(|pending| {
-            let remaining = pending.deadline.saturating_duration_since(Instant::now());
+            let remaining = pending
+                .deadline
+                .duration_since(SystemTime::now())
+                .unwrap_or(Duration::ZERO);
             if remaining > Duration::from_millis(150) {
                 Some(pending.view.request_id.clone())
             } else {
@@ -222,7 +227,7 @@ fn confirmation_requires_the_exact_typed_yes_text() {
     // BUG-08：前端按钮只是交互提示；Rust 侧必须自己校验手输文本。
     let temp = tempfile::tempdir().expect("create temporary directory");
     let state = temp_state(&temp);
-    let decisions = insert_pending(&state, Instant::now() + Duration::from_secs(5));
+    let decisions = insert_pending(&state, SystemTime::now() + Duration::from_secs(5));
 
     for text in ["", "y", "YES", "Yes", "no", "yes please"] {
         assert!(
@@ -292,7 +297,7 @@ fn confirming_revalidates_the_refs_before_allowing_the_push() {
         }],
     );
     let decisions =
-        insert_pending_request(&state, request, Instant::now() + Duration::from_secs(5));
+        insert_pending_request(&state, request, SystemTime::now() + Duration::from_secs(5));
     state
         .confirm_push("request-1", "yes")
         .expect("ref 未变时应确认");
@@ -310,7 +315,8 @@ fn confirming_revalidates_the_refs_before_allowing_the_push() {
             remote_oid: tip,
         }],
     );
-    let decisions = insert_pending_request(&state, stale, Instant::now() + Duration::from_secs(5));
+    let decisions =
+        insert_pending_request(&state, stale, SystemTime::now() + Duration::from_secs(5));
     assert!(matches!(
         state.confirm_push("request-1", "yes"),
         Err(ConfirmationError::RefChanged(_))

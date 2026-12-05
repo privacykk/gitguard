@@ -17,7 +17,10 @@ pub(crate) struct PendingPush {
     pub(crate) view: PushConfirmationView,
     pub(crate) decision_tx: mpsc::Sender<ConfirmationDecision>,
     /// 桌面端自己的确认截止时间，早于 CLI 的等待上限。
-    pub(crate) deadline: Instant,
+    ///
+    /// 用墙钟（`SystemTime`）而不是单调时钟：后者在系统休眠期间不前进，
+    /// 会让待确认请求在唤醒后仍保留原来的剩余时间。
+    pub(crate) deadline: SystemTime,
 }
 
 impl AppState {
@@ -63,7 +66,7 @@ impl AppState {
 
         // 已经到了桌面端自己的截止时间：CLI 多半已在它的超时边界放弃等待，
         // 此时再回「已确认」只会让界面谎报成功，因此按超时处理。
-        if Instant::now() >= pending.deadline {
+        if SystemTime::now() >= pending.deadline {
             let _ = pending.decision_tx.send(ConfirmationDecision::Timeout);
             return Err(ConfirmationError::NoPendingRequest);
         }

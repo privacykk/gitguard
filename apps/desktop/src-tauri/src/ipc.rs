@@ -29,7 +29,7 @@ impl IpcHandler for AppState {
 
         // 截止时间从「入口时刻」起算：`build_view` 要逐 ref 起 Git 子进程（耗时不设限），
         // 若等预览构建完再起算，CLI 已经放弃等待时界面还会回「已确认」，谎报成功。
-        let received_at = Instant::now();
+        let received_at = SystemTime::now();
         let received_at_epoch_secs = now_epoch_secs();
         let timeout_seconds = self.timeout_seconds();
         let deadline = received_at + confirmation_wait_budget(timeout_seconds);
@@ -39,7 +39,7 @@ impl IpcHandler for AppState {
         // 已过期并禁用确认按钮，后端随后也按超时拒绝，两边都不会谎报还能确认。
         let view = match self.build_view(
             &request,
-            remaining_timeout_seconds(deadline, Instant::now()),
+            remaining_timeout_seconds(deadline, SystemTime::now()),
             received_at_epoch_secs,
         ) {
             Ok(view) => view,
@@ -66,7 +66,7 @@ impl IpcHandler for AppState {
         }
         self.notify_frontend(&view);
 
-        match decision_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match decision_rx.recv_timeout(remaining_until(deadline, SystemTime::now())) {
             Ok(decision) => PushConfirmationResponse {
                 request_id,
                 decision,
@@ -95,8 +95,13 @@ pub(crate) fn confirmation_wait_budget(timeout_seconds: u64) -> Duration {
 ///
 /// 向下取整：展示出来的剩余时间永远不会多于真实可用时间（宁可早一点显示已过期），
 /// 扣成 0 时不 panic，前端把请求显示成已过期并禁用确认按钮。
-pub(crate) fn remaining_timeout_seconds(deadline: Instant, now: Instant) -> u64 {
-    deadline.saturating_duration_since(now).as_secs()
+pub(crate) fn remaining_timeout_seconds(deadline: SystemTime, now: SystemTime) -> u64 {
+    remaining_until(deadline, now).as_secs()
+}
+
+/// 距截止时间还剩多久；墙钟回拨或已经过期时返回 0（按超时处理，fail-closed）。
+pub(crate) fn remaining_until(deadline: SystemTime, now: SystemTime) -> Duration {
+    deadline.duration_since(now).unwrap_or(Duration::ZERO)
 }
 
 /// 启动 IPC 服务；失败时记录稳定错误码，界面会提示「桌面端未被 Hook 使用」。

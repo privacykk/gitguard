@@ -830,6 +830,29 @@ fn legacy_controlled_push_marker_no_longer_bypasses_confirmation() {
     );
 }
 
+/// 记录调用次数与 URL 的确认处理器：多 pushurl 场景下要能分辨「为哪个目的地确认」。
+#[derive(Default)]
+struct CountingConfirmingHandler {
+    calls: AtomicUsize,
+    urls: std::sync::Mutex<Vec<String>>,
+}
+
+impl IpcHandler for CountingConfirmingHandler {
+    fn handle_push_request(&self, request: PushConfirmationRequest) -> PushConfirmationResponse {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.urls
+            .lock()
+            .expect("lock confirmed urls")
+            .push(request.remote_url.clone());
+        PushConfirmationResponse {
+            request_id: request.request_id,
+            decision: ConfirmationDecision::Confirmed,
+            message: "approved in test".to_string(),
+        }
+    }
+}
+
 /// 测试用 IPC 处理器：总是返回 `Confirmed`，用来验证确认路径本身。
 struct ConfirmingHandler;
 
@@ -1053,6 +1076,120 @@ fn separate_pushurl_is_what_gets_compared_against_the_snapshot() {
     );
 
     drop(server);
+}
+
+/// 同一个 remote 配两个 `pushurl` 时，Git 会为每个地址各跑一次 `pre-push`，
+/// 且 Hook 收到的 URL 才是本次真实目的地；快照只记录 `get-url --push` 回读的
+/// 第一个地址。因此第二个地址必须按「地址已变化」要求确认，不能被静默放行。
+#[test]
+fn multiple_pushurls_confirm_every_destination() {
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    let second = fixture._temp.path().join("second.git");
+    git(
+        &fixture.work,
+        &[
+            "init",
+            "--bare",
+            second.to_str().expect("UTF-8 second path"),
+        ],
+    );
+    let first_url = fixture.remote.to_str().expect("UTF-8 remote path");
+    let second_url = second.to_str().expect("UTF-8 second path");
+    // 两个 pushurl：第一个与登记快照一致，第二个不在快照里。
+    git(
+        &fixture.work,
+        &["remote", "set-url", "--add", "--push", "origin", first_url],
+    );
+    git(
+        &fixture.work,
+        &["remote", "set-url", "--add", "--push", "origin", second_url],
+    );
+
+    // 保护开关关闭：如果只比较配置侧回读的第一个地址，第二个目的地会被直接放行。
+    fixture.write_config_with_snapshot(home, "origin", first_url, false);
+    fixture.install_real_hook();
+
+    let handler = Arc::new(CountingConfirmingHandler::default());
+    let server = IpcServer::start(fixture.socket_path(home), handler.clone())
+        .expect("start the stub IPC server");
+    let output = fixture.push_with_home(home, &["push", "origin", "main"]);
+    assert!(
+        output.status.success(),
+        "两个目的地都确认后应放行: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // 推送确实落在两个目的地：原 remote 与第二个 pushurl 都拿到同一个 OID。
+    let expected = git(&fixture.work, &["rev-parse", "refs/heads/main"]).stdout;
+    assert_eq!(fixture.remote_oid("refs/heads/main"), expected);
+    assert_eq!(
+        git(&second, &["rev-parse", "refs/heads/main"]).stdout,
+        expected
+    );
+    // 每个目的地各确认一次：不在快照里的地址没有被跳过。
+    assert_eq!(
+        handler.calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "只有不在快照里的目的地需要确认（第一个目的地按仓库开关放行）"
+    );
+    assert_eq!(
+        handler.urls.lock().expect("lock confirmed urls").as_slice(),
+        [second_url.to_string()],
+        "确认请求必须指向本次真实目的地"
+    );
+
+    drop(server);
+}
+
+/// 不在快照里的 pushurl 排在最前、且桌面端不可用时：直接拒绝，两个远端都没有 ref。
+///
+/// 该用例固定「多 pushurl 不会因为第一个地址匹配快照就先推一部分」这一 fail-closed 行为。
+#[test]
+fn a_pushurl_outside_the_snapshot_is_rejected_without_touching_any_remote() {
+    let fixture = GitFixture::new();
+    let home_dir = short_isolated_home();
+    let home = home_dir.path();
+    let second = fixture._temp.path().join("second.git");
+    git(
+        &fixture.work,
+        &[
+            "init",
+            "--bare",
+            second.to_str().expect("UTF-8 second path"),
+        ],
+    );
+    let first_url = fixture.remote.to_str().expect("UTF-8 remote path");
+    let second_url = second.to_str().expect("UTF-8 second path");
+    // 顺序反过来说：不在快照里的第二个地址排在第一位。
+    git(
+        &fixture.work,
+        &["remote", "set-url", "--add", "--push", "origin", second_url],
+    );
+    git(
+        &fixture.work,
+        &["remote", "set-url", "--add", "--push", "origin", first_url],
+    );
+
+    fixture.write_config_with_snapshot(home, "origin", first_url, false);
+    fixture.install_real_hook();
+
+    // 没有 IPC 服务，测试进程也没有控制终端：需要确认就等于拒绝。
+    let output = fixture.push_with_home(home, &["push", "origin", "main"]);
+    assert!(
+        !output.status.success(),
+        "不在快照里的 pushurl 不能被静默放行: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for remote in [&fixture.remote, &second] {
+        assert!(
+            !try_git(remote, &["show-ref", "--verify", "refs/heads/main"])
+                .status
+                .success(),
+            "被拒绝的 push 不得在远端留下 ref"
+        );
+    }
 }
 
 #[test]

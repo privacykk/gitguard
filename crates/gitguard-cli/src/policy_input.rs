@@ -30,6 +30,11 @@ pub(crate) fn rewrite_state(repo_path: &Path, update: &RefUpdate) -> RewriteStat
 
 /// 比较目标 remote 与登记快照，得出 [`RemoteState`]。
 ///
+/// 比较对象是**本次推送的真实目的地**：`git remote get-url --push` 只回读一个地址，
+/// 而同一个 remote 可以配置多个 `pushurl`，Git 会为每个地址各跑一次 Hook。因此除了
+/// 配置侧回读的地址，`hook_remote_url`（Git 传给 Hook 的 URL）也要与快照比对，任一
+/// 不一致都按 [`RemoteState::UrlChanged`] 处理。
+///
 /// 未命中登记记录、或登记过但从未同步过快照时，沿用现有契约按 [`RemoteState::Valid`]
 /// 处理（不会因此把高风险改写放过去——那在第 4~5 层仍会被挡），但这一让步必须在
 /// SECURITY 的「已知削弱点」里登记：没同步过快照的仓库不触发 `remote_invalid`。
@@ -38,6 +43,7 @@ pub(crate) fn remote_state(
     repo: Option<&RepoConfig>,
     repo_path: &Path,
     remote_name: &str,
+    hook_remote_url: Option<&str>,
 ) -> RemoteState {
     let snapshot = match repo {
         Some(repo) if !repo.remotes.is_empty() => &repo.remotes,
@@ -46,15 +52,28 @@ pub(crate) fn remote_state(
     if remote_name.is_empty() {
         return RemoteState::Unknown;
     }
+    let record = snapshot.iter().find(|record| record.name == remote_name);
     match gitguard_git::push_url(repo_path, remote_name) {
-        Ok(Some(url)) => match snapshot.iter().find(|record| record.name == remote_name) {
-            Some(record) if gitguard_config::remote_urls_match(&record.url, &url) => {
-                RemoteState::Valid
+        Ok(Some(url)) => {
+            let Some(record) = record else {
+                // 推送到一个未登记过快照的 remote：无法用旧记录背书，按失效处理。
+                return RemoteState::NameMissing;
+            };
+            if !gitguard_config::remote_urls_match(&record.url, &url) {
+                return RemoteState::UrlChanged;
             }
-            Some(_) => RemoteState::UrlChanged,
-            // 推送到一个未登记过快照的 remote：无法用旧记录背书，按失效处理。
-            None => RemoteState::NameMissing,
-        },
+            // 多 pushurl：配置侧只回读第一个地址，Hook 里的 URL 才是本次真实目的地。
+            // 第二个及之后的地址没有被快照背书，必须强制确认（旧 Hook 不传 URL 时跳过）。
+            match hook_remote_url {
+                Some(hook_url)
+                    if !hook_url.is_empty()
+                        && !gitguard_config::remote_urls_match(&record.url, hook_url) =>
+                {
+                    RemoteState::UrlChanged
+                }
+                _ => RemoteState::Valid,
+            }
+        }
         // Git 读不到该 remote（异常时序）：按无法判断处理。
         Ok(None) => RemoteState::Unknown,
         Err(_) => RemoteState::Unknown,
@@ -165,15 +184,79 @@ pub(crate) fn report_identity_config_warnings<W: Write>(
 
 #[cfg(test)]
 mod tests {
-    use gitguard_config::AppConfig;
+    use std::fs;
+
+    use gitguard_config::{AppConfig, BindingMode, HookStatus, RemoteRecord, RepoConfig};
     use gitguard_core::{Decision, RefUpdate};
     use gitguard_policy::{
         evaluate_push, policy_reason, IdentityState, PolicyInput, RemoteState, RewriteState,
     };
     use uuid::Uuid;
 
-    use super::{identity_state_for_emails, report_identity_config_warnings};
-    use crate::test_support::{config_bound_to, identity_repo, try_git, OID_A, OID_B};
+    use super::{identity_state_for_emails, remote_state, report_identity_config_warnings};
+    use crate::test_support::{config_bound_to, git, identity_repo, try_git, OID_A, OID_B};
+
+    /// 同一个 remote 配多个 `pushurl` 时，Hook 里的 URL 才是本次真实目的地：
+    /// `get-url --push` 只回读第一个，第二个地址不能被快照背书。
+    #[test]
+    fn a_second_pushurl_is_not_covered_by_the_snapshot() {
+        let temp = tempfile::tempdir().expect("create temporary directory");
+        let work = temp.path().join("repo");
+        fs::create_dir(&work).expect("create repository directory");
+        git(&work, &["init", "-b", "main"]);
+
+        let first = temp.path().join("first.git");
+        let second = temp.path().join("second.git");
+        for bare in [&first, &second] {
+            let bare = bare.to_str().expect("UTF-8 bare path");
+            git(temp.path(), &["init", "--bare", bare]);
+        }
+        let first_url = first.to_str().expect("UTF-8 first path");
+        let second_url = second.to_str().expect("UTF-8 second path");
+        git(&work, &["remote", "add", "origin", first_url]);
+        git(
+            &work,
+            &["remote", "set-url", "--add", "--push", "origin", first_url],
+        );
+        git(
+            &work,
+            &["remote", "set-url", "--add", "--push", "origin", second_url],
+        );
+
+        let repo = RepoConfig {
+            repository_id: "00000000-0000-4000-8000-000000000000".to_string(),
+            canonical_path: work.to_str().expect("UTF-8 work path").to_string(),
+            push_confirmation_enabled: false,
+            hook_status: HookStatus::Unknown,
+            bound_identity_id: None,
+            binding_mode: BindingMode::Inherit,
+            branch_rules: Vec::new(),
+            remotes: vec![RemoteRecord {
+                name: "origin".to_string(),
+                url: first_url.to_string(),
+                fetch_url: None,
+            }],
+        };
+
+        // 第一个 pushurl 与快照一致；第二个地址与快照不一致，必须按地址变化处理。
+        assert_eq!(
+            remote_state(Some(&repo), &work, "origin", Some(first_url)),
+            RemoteState::Valid
+        );
+        assert_eq!(
+            remote_state(Some(&repo), &work, "origin", Some(second_url)),
+            RemoteState::UrlChanged
+        );
+        // 旧 Hook 不传 URL、或传空串时沿用配置侧比较，既有行为不变。
+        assert_eq!(
+            remote_state(Some(&repo), &work, "origin", None),
+            RemoteState::Valid
+        );
+        assert_eq!(
+            remote_state(Some(&repo), &work, "origin", Some("")),
+            RemoteState::Valid
+        );
+    }
 
     #[test]
     fn illegal_committer_email_fails_closed_instead_of_being_unbound() {

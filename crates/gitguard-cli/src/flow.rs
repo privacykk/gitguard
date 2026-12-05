@@ -112,7 +112,7 @@ fn request_confirmation<W: Write>(
                 .collect()
         })
         .unwrap_or_default();
-    let remote = remote_state(repo, &repo_path, remote_name);
+    let remote = remote_state(repo, &repo_path, remote_name, args.remote_url.as_deref());
     let identity = identity_state(&config, &repo_path, remote_name, updates);
 
     let input = PolicyInput {

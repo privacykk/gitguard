@@ -664,7 +664,7 @@ pnpm lint / type-check / test:frontend / build                         全部 EX
 ### 8.4 未拆分与后续
 
 - ~~`crates/gitguard-cli/tests/git_hook.rs`（1626 行）~~：已在 §13 拆成目录式测试目标 `tests/git_hook/`（main / common / basic / boundaries / timing），最大文件 534 行。
-- `apps/desktop/src/App.vue`（741）、`views/PoliciesView.vue`（585）/`DashboardView.vue`（558）/`IdentitiesView.vue`（528）、`i18n/messages/*.ts`（约 530）保持现状：它们的大头是模板与文案，继续拆会把单个页面的结构切碎，收益低于「从模板抽子组件」带来的 DOM 与测试风险；如要做，应作为 UI 重构单独立项并逐页目检。
+- `apps/desktop/src/App.vue` 已拆：编排逻辑移到 `src/composables/`（`useCommandFeedback` / `useNavigation` / `usePushFlow` / `useIdentityPanel` / `useSettingsMutations`），文件从 839 行降到 292 行，DOM 结构与 `data-*` 不变、117 个前端用例原样通过。`views/PoliciesView.vue`（712）/`DashboardView.vue`（558）/`IdentitiesView.vue`（528）、`i18n/messages/*.ts`（约 530）仍保持现状：它们的大头是模板与文案，继续拆属 UI 重构，需逐页目检后单独立项。
 - §2–§5 里的行号定位基于基线 commit `27c3981` 的原始文件；拆分后行号已变化，按模块名 + 符号名检索即可。
 
 

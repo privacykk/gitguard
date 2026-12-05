@@ -177,12 +177,12 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - 事件类型（`AuditEventKind`）：`request_created`、`confirmed`、`cancelled`、`timeout`、`failure`；结果（`AuditResult`）：`pending`、`allowed`、`rejected`；通道（`AuditChannel`）：`terminal`、`desktop`。
 - 字段：`timestamp_epoch_secs`、`event`、`result`、`reason_code`、`channel`、`repository_path`、`repository_id`（可选）、`remote_name`、`remote_url`、`request_id`（可选）、`ref_count`。原因码是稳定契约（见 `gitguard_audit::reason`），文案可变，界面与程序只依赖这些字符串。
 - 身份与绑定变更事件（`IdentityAuditEvent`）：同一文件的另一种行形状，靠 `line_kind: "identity"` 区分；字段为 `timestamp_epoch_secs`、`action`（`identity_created` / `identity_updated` / `identity_removed` / `identity_enabled` / `identity_disabled` / `identity_denied` / `identity_undenied` / `identity_default_changed` / `repository_bound` / `repository_unbound`）、`result_code`（如 `ok`、`identity_in_use`）与可选的 `target_label` / `target_id` / `repository_id`。文本字段写入前同样过 `redact_field`。审计页按行形状分派；旧文件没有这类行时读为空列表，不推断成「没做过变更」。
-- 配置变更事件（`ConfigAuditEvent`）：第三种行形状，带 `line_kind: "config"`；字段为 `timestamp_epoch_secs`、`action`（`repository_protection_changed` / `unregistered_protection_changed` / `emergency_push_changed` / `confirmation_timeout_changed` / `branch_rules_changed`）、`result_code`（当前恒为 `ok`）与可选的 `target_label` / `target_id` / `repository_id`。只记录「哪个配置被改过」，不记录开关新状态、超时秒数、规则模式与决策；涉及仓库的两类动作带仓库规范路径与 id，其余三类没有 target。读取端按 `line_kind` 三分派，保留清理对三类行统一按时间戳处理。
+- 配置变更事件（`ConfigAuditEvent`）：第三种行形状，带 `line_kind: "config"`；字段为 `timestamp_epoch_secs`、`action`（`repository_protection_changed` / `unregistered_protection_changed` / `emergency_push_changed` / `confirmation_timeout_changed` / `branch_rules_changed` / `hook_installed` / `hook_removed`）、`result_code`（当前恒为 `ok`）与可选的 `target_label` / `target_id` / `repository_id`。只记录「哪个配置被改过」，不记录开关新状态、超时秒数、规则模式与决策；涉及仓库的两类动作带仓库规范路径与 id，其余三类没有 target。读取端按 `line_kind` 三分派，保留清理对三类行统一按时间戳处理。
 - 存储：`<配置目录>/audit.jsonl`，一行一个事件，追加写，Unix 权限 `0600`。保留 30 天 / 2000 条，写完后清理一次；清理用「同目录临时文件 + rename」，没有需要删除的内容时不重写。读取只取尾部 8 MiB，丢弃截断出来的半行，坏行只计数。
 - 脱敏：所有写入与渲染字段都经过 `gitguard_audit` 的 `redact_url` / `redact_secrets` / `sanitize_text`；终端确认界面复用同一套函数，不再各自实现一份规则。
 - 失败处理：追加写或保留清理失败只往 `stderr` 写一行提示，`Outcome` 与退出码保持不变；审计不是安全边界，绝不把「写不成审计」当成拒绝或放行的理由。
 - 诊断摘要：`DiagnosticReport::render` 输出稳定 `key: value` 文本（应用版本、平台、配置 / 审计路径、配置与 IPC 错误码、仓库计数、最近 10 条事件、前端最近一次错误码）。导出写入 `<配置目录>/diagnostics-<毫秒时间戳>.txt`，目标已存在时拒绝覆盖。
-- 边界：审计文件可被本机用户修改，不构成防篡改凭证；界面内容不代替 Git 的推送记录。审计覆盖推送确认、身份/绑定变更，以及仓库开关、未登记仓库默认、分支规则、确认超时与紧急开关的变更动作（不含具体取值）；Hook 安装/卸载仍不记录。审计本身不构成防篡改凭证。
+- 边界：审计文件可被本机用户修改，不构成防篡改凭证；界面内容不代替 Git 的推送记录。审计覆盖推送确认、身份/绑定变更，以及仓库开关、未登记仓库默认、分支规则、确认超时、紧急开关与 Hook 安装/卸载的变更动作（不含具体取值）。审计本身不构成防篡改凭证。
 
 ## 配置文件与运行文件
 
@@ -206,7 +206,7 @@ gitguard-cli ── Unix Domain Socket ── Tauri commands
 - 安装：没有 Hook 时直接写入；已是 GitGuard 的 Hook 时按当前 CLI 路径与仓库 id 重写；存在外来 Hook 时备份为 `pre-push.gitguard-backup` 并写入链式脚本；外来 Hook 且备份已存在时拒绝安装。仓库 id 只接受 UUID 字符集，否则拒绝写脚本。
 - 卸载：有备份则还原为 `pre-push`；没有备份则删除；Hook 已被其它工具替换时拒绝删除。
 - 健康检查只读文件：Hook 不存在为 `Missing`；有标记但 CLI 调用行被删改为 `Modified`；有标记与合法调用行、但缺版本行或版本落后为 `Outdated`；有标记、合法调用行且版本不低于当前为 `Healthy`；无标记且存在备份为 `Modified`（有人绕过 GitGuard 改过 Hook）；无标记且没有备份为 `Conflict`（用户自己的 Hook 占着位置）；Hook 目录解析或文件读取失败为 `Unknown`。以上都是结构校验，不计算脚本正文字节哈希。
-- 安装与卸载只在用户通过桌面端「添加仓库」时发生，不会扫描或修改未登记的仓库。
+- 安装只发生在用户通过桌面端「添加仓库」时；卸载只发生在用户显式「移除仓库」时（调用 `uninstall_hook`，失败则保留登记并返回 `hook_uninstall_failed`）。GitGuard 不会扫描或修改未登记的仓库，也不会静默卸载。
 
 ## 仓库登记与保护开关
 

@@ -44,8 +44,8 @@ pub use model::{
     IdentityStatus, RemoteRecord, RepoConfig,
 };
 pub use repository::{
-    add_or_update_repo, find_repo, find_repo_mut, resolve_repository, set_branch_rules,
-    set_remote_snapshot, RepositoryMatch,
+    add_or_update_repo, find_repo, find_repo_mut, remove_repo, resolve_repository,
+    set_branch_rules, set_remote_snapshot, RepositoryMatch,
 };
 pub use resolution::{check_identity_config, effective_identity, IdentityConfigStatus};
 pub use store::{

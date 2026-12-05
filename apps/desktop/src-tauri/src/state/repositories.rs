@@ -13,6 +13,9 @@ impl AppState {
     /// 不同步就等于让新登记的仓库空转这一层。读不到 remote 只往 `stderr` 记一行，
     /// 不影响登记结果、不阻断 Hook 安装。
     ///
+    /// 写盘成功后往审计里记一行 `hook_installed`（同一路径重新添加也记，
+    /// 因为它确实重写了 Hook 脚本）；审计写失败不改变登记结果。
+    ///
     /// 已经登记过的路径只刷新 Hook 脚本（升级后用来清掉旧脚本的绕过判断），
     /// 沿用原来的 `repository_id` 与保护开关：重新添加不是「关闭保护」的捷径，
     /// 开关只能通过 [`Self::set_protection`] 显式修改。
@@ -108,8 +111,71 @@ impl AppState {
                 command_error(ERROR_HOOK_INSTALL_FAILED)
             })?;
         self.persist_command(&configuration, "could not save the repository entry")?;
+        // 视图与审计都要规范路径；`view` 里的就是落盘后的那一份。
+        let recorded_id = view.repository_id.clone();
+        let recorded_path = view.canonical_path.clone();
+        drop(configuration);
+
+        self.record_config_event(
+            ConfigAuditAction::HookInstalled,
+            Some(&recorded_path),
+            Some(&recorded_id),
+            Some(&recorded_id),
+        );
 
         Ok(view)
+    }
+
+    /// 移除仓库登记并卸载它的 Hook。
+    ///
+    /// 顺序是「先卸载 Hook、后删配置记录」：
+    /// - 未知 id 直接返回 `repository_not_found`，不碰仓库目录；
+    /// - 卸载失败（Hook 已被其它工具替换、内容被删改等）只记一行 `stderr`，
+    ///   返回 `hook_uninstall_failed`，**保留配置记录**——否则用户会失去这条仓库
+    ///   的登记，却仍然留着一个不是我们写的 Hook；
+    /// - 卸载成功后从配置里删掉记录并写盘，写盘成功后才记 `hook_removed`：
+    ///   失败的命令不写审计，与其它配置变更保持同一约定。
+    ///
+    /// 成功路径只调用 [`gitguard_hook::uninstall_hook`]：它会还原备份或删掉自己的
+    /// 脚本，绝不直接删除一个不属于 GitGuard 的 Hook。
+    pub(crate) fn remove_repository(
+        &self,
+        repository_id: &str,
+    ) -> std::result::Result<(), CommandError> {
+        let mut configuration = lock(&self.configuration);
+        let canonical_path = configuration
+            .config
+            .repositories
+            .iter()
+            .find(|repo| repo.repository_id == repository_id)
+            .map(|repo| repo.canonical_path.clone())
+            .ok_or_else(|| command_error(ERROR_REPOSITORY_NOT_FOUND))?;
+
+        gitguard_hook::uninstall_hook(Path::new(&canonical_path)).map_err(|error| {
+            warn_line(&format!(
+                "gitguard: could not uninstall the hook in {}: {error}",
+                canonical_path
+            ));
+            command_error(ERROR_HOOK_UNINSTALL_FAILED)
+        })?;
+
+        if !gitguard_config::remove_repo(&mut configuration.config, repository_id) {
+            // 上面刚按 id 找到过，这里只可能是同一把锁内的不一致；不写盘、不写审计。
+            warn_line(&format!(
+                "gitguard: the repository {repository_id} disappeared before it could be removed"
+            ));
+            return Err(command_error(ERROR_REPOSITORY_NOT_FOUND));
+        }
+        self.persist_command(&configuration, "could not save the repository removal")?;
+        drop(configuration);
+
+        self.record_config_event(
+            ConfigAuditAction::HookRemoved,
+            Some(&canonical_path),
+            Some(repository_id),
+            Some(repository_id),
+        );
+        Ok(())
     }
 
     /// 切换某个仓库的推送保护开关。

@@ -91,6 +91,7 @@ pub fn run() {
             commands::get_settings,
             commands::set_app_menu,
             commands::add_repository,
+            commands::remove_repository,
             commands::toggle_repo_protection,
             commands::set_unregistered_protection,
             commands::set_confirmation_timeout,

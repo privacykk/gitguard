@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 已登记仓库的一行：路径 + Hook 状态 + 可选开关。
+ * 已登记仓库的一行：路径 + Hook 状态 + 可选开关与移除按钮。
  *
- * 仓库管理（可切换）、安全策略（只读汇总）、总览（前三条预览）共用这一行，
+ * 仓库管理（可切换、可移除）、安全策略（只读汇总）、总览（前三条预览）共用这一行，
  * 避免三处各写一套「路径 + 状态 + 开关」。
  */
 import { computed } from "vue";
@@ -20,12 +20,17 @@ const props = withDefaults(
     repository: RepositorySettings;
     /** 是否渲染开关；只读场景（策略汇总、总览预览）传 false。 */
     interactive?: boolean;
+    /** 是否渲染移除按钮；是否真的移除由页面发起并在 Rust 侧执行。 */
+    removable?: boolean;
     busy?: boolean;
   }>(),
-  { interactive: false, busy: false },
+  { interactive: false, removable: false, busy: false },
 );
 
-const emit = defineEmits<{ toggle: [repositoryId: string, enabled: boolean] }>();
+const emit = defineEmits<{
+  toggle: [repositoryId: string, enabled: boolean];
+  remove: [repositoryId: string];
+}>();
 
 const { t } = useI18n();
 
@@ -36,6 +41,7 @@ const hookLabel = computed(() =>
 const switchLabel = computed(() =>
   t("repositories.toggleLabel", { path: props.repository.canonicalPath }),
 );
+const removeLabel = computed(() => t("repositories.removeButton"));
 
 function handleToggle(enabled: string | number | boolean): void {
   // el-switch 的取值类型包含 active-value/inactive-value；这里只接受布尔开关。
@@ -43,6 +49,14 @@ function handleToggle(enabled: string | number | boolean): void {
     return;
   }
   emit("toggle", props.repository.repositoryId, enabled);
+}
+
+/** 只发出移除请求：二次确认与真正的卸载由页面和后端负责。 */
+function requestRemove(): void {
+  if (props.busy) {
+    return;
+  }
+  emit("remove", props.repository.repositoryId);
 }
 </script>
 
@@ -62,22 +76,36 @@ function handleToggle(enabled: string | number | boolean): void {
       </div>
     </div>
 
-    <el-switch
-      v-if="interactive"
-      :model-value="repository.pushConfirmationEnabled"
-      :disabled="busy"
-      :aria-label="switchLabel"
-      data-repo-switch
-      @update:model-value="handleToggle"
-    />
-    <StatusTag
-      v-else
-      :label="repository.pushConfirmationEnabled
-        ? t('common.enabled')
-        : t('common.disabled')
-      "
-      :tone="repository.pushConfirmationEnabled ? 'success' : 'info'"
-      :dot="false"
-    />
+    <div class="flex shrink-0 items-center gap-2">
+      <el-switch
+        v-if="interactive"
+        :model-value="repository.pushConfirmationEnabled"
+        :disabled="busy"
+        :aria-label="switchLabel"
+        data-repo-switch
+        @update:model-value="handleToggle"
+      />
+      <StatusTag
+        v-else
+        :label="repository.pushConfirmationEnabled
+          ? t('common.enabled')
+          : t('common.disabled')
+        "
+        :tone="repository.pushConfirmationEnabled ? 'success' : 'info'"
+        :dot="false"
+      />
+      <el-button
+        v-if="removable"
+        size="small"
+        type="danger"
+        plain
+        :disabled="busy"
+        :aria-label="removeLabel"
+        data-repo-remove
+        @click="requestRemove"
+      >
+        {{ removeLabel }}
+      </el-button>
+    </div>
   </li>
 </template>

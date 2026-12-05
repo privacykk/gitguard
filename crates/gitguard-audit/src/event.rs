@@ -317,7 +317,7 @@ impl IdentityAuditEvent {
 /// 配置变更事件的动作类型。
 ///
 /// 与 [`IdentityAuditAction`] 分开：身份事件回答「谁可以推送」，
-/// 这里的动作只回答「开关、分支规则与超时怎么变了」。两者共用同一个
+/// 这里的动作只回答「开关、分支规则、超时与 Hook 安装状态怎么变了」。两者共用同一个
 /// JSONL 文件，靠行上的 `line_kind` 区分，互不混淆。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -332,6 +332,10 @@ pub enum ConfigAuditAction {
     ConfirmationTimeoutChanged,
     /// 整体替换了某个仓库的分支规则。
     BranchRulesChanged,
+    /// 在某个仓库里安装（或刷新）了 GitGuard 的 `pre-push` Hook。
+    HookInstalled,
+    /// 从某个仓库卸载了 GitGuard 的 `pre-push` Hook（用户原本的 Hook 已还原）。
+    HookRemoved,
 }
 
 impl ConfigAuditAction {
@@ -343,6 +347,8 @@ impl ConfigAuditAction {
             Self::EmergencyPushChanged => "emergency_push_changed",
             Self::ConfirmationTimeoutChanged => "confirmation_timeout_changed",
             Self::BranchRulesChanged => "branch_rules_changed",
+            Self::HookInstalled => "hook_installed",
+            Self::HookRemoved => "hook_removed",
         }
     }
 }
@@ -589,6 +595,8 @@ mod tests {
             ConfigAuditAction::EmergencyPushChanged,
             ConfigAuditAction::ConfirmationTimeoutChanged,
             ConfigAuditAction::BranchRulesChanged,
+            ConfigAuditAction::HookInstalled,
+            ConfigAuditAction::HookRemoved,
         ]
         .iter()
         .map(|action| action.as_str())
@@ -601,8 +609,37 @@ mod tests {
                 "emergency_push_changed",
                 "confirmation_timeout_changed",
                 "branch_rules_changed",
+                "hook_installed",
+                "hook_removed",
             ]
         );
+    }
+
+    #[test]
+    fn hook_events_keep_the_config_line_kind() {
+        for action in [
+            ConfigAuditAction::HookInstalled,
+            ConfigAuditAction::HookRemoved,
+        ] {
+            let event = ConfigAuditEvent::new(
+                1_700_000_000,
+                action,
+                "ok",
+                Some("/tmp/repo"),
+                Some("repo-1"),
+                Some("repo-1"),
+            );
+            let json = serde_json::to_string(&event).expect("hook event should serialize");
+            assert!(
+                json.contains(&format!("\"line_kind\":\"{CONFIG_LINE_KIND}\"")),
+                "{json}"
+            );
+            assert!(
+                json.contains(&format!("\"action\":\"{}\"", action.as_str())),
+                "{json}"
+            );
+            assert!(event.is_config_line(), "Hook 事件必须仍是配置事件行");
+        }
     }
 
     #[test]

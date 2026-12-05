@@ -153,6 +153,7 @@ export function defaultInvoke(command: string): Promise<unknown> {
     case "cancel_push":
     case "set_app_menu":
     case "add_repository":
+    case "remove_repository":
     case "toggle_repo_protection":
     case "set_unregistered_protection":
     case "set_confirmation_timeout":

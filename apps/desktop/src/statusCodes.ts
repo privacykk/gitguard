@@ -246,6 +246,7 @@ export const COMMAND_ERROR_CODES = [
   "configuration_write_failed",
   "repository_not_found",
   "hook_install_failed",
+  "hook_uninstall_failed",
   "cli_binary_not_found",
   "not_a_repository",
   "path_not_absolute",
@@ -443,7 +444,7 @@ export function toIdentityAuditActionTone(value: unknown): StatusTone {
 /**
  * 配置变更事件的动作码（与 `gitguard_audit::ConfigAuditAction` 一致）。
  *
- * 这类事件只描述仓库开关、分支规则、超时与紧急禁用怎么变了，
+ * 这类事件只描述仓库开关、分支规则、超时、紧急禁用与 Hook 安装状态怎么变了，
  * 不记录具体取值，也不参与任何放行判断。
  */
 export const CONFIG_AUDIT_ACTION_CODES = [
@@ -452,6 +453,8 @@ export const CONFIG_AUDIT_ACTION_CODES = [
   "emergency_push_changed",
   "confirmation_timeout_changed",
   "branch_rules_changed",
+  "hook_installed",
+  "hook_removed",
 ] as const;
 
 export type ConfigAuditActionCode =

@@ -234,6 +234,18 @@ pub(crate) fn add_repository(
     state.add_repository(&target, &cli, enabled)
 }
 
+/// 移除仓库登记并卸载它的 Hook。
+///
+/// 卸载失败时返回 `hook_uninstall_failed` 并保留配置记录：界面只提示原因，
+/// 不自行删记录，也不直接删 Hook 文件。
+#[tauri::command]
+pub(crate) fn remove_repository(
+    repository_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> std::result::Result<(), CommandError> {
+    state.remove_repository(&repository_id)
+}
+
 /// 切换仓库的推送保护开关。
 #[tauri::command]
 pub(crate) fn toggle_repo_protection(

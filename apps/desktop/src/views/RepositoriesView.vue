@@ -11,6 +11,7 @@ import { useI18n } from "vue-i18n";
 import {
   isDesktopAvailable,
   pickRepositoryDirectory,
+  type RepositorySettings,
   type Settings,
 } from "../api";
 import CardGrid from "../components/ui/CardGrid.vue";
@@ -28,6 +29,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   add: [path: string, enabled: boolean];
   toggle: [repositoryId: string, enabled: boolean];
+  remove: [repositoryId: string];
   failed: [reason: unknown];
 }>();
 
@@ -84,6 +86,37 @@ function submitAdd(): void {
 function requestToggle(repositoryId: string, enabled: boolean): void {
   emit("toggle", repositoryId, enabled);
 }
+
+/**
+ * 等待二次确认的仓库；非空时在列表下方渲染确认块。
+ *
+ * 用行内确认而不是弹窗：卸载 Hook 会改动仓库里的文件，用户应当能在
+ * 看到路径与说明的同一处做出决定；确认前不发任何命令。
+ */
+const pendingRemoval = ref<RepositorySettings | null>(null);
+
+function requestRemove(repositoryId: string): void {
+  if (props.busy) {
+    return;
+  }
+  pendingRemoval.value =
+    repositories.value.find((repository) => repository.repositoryId === repositoryId) ??
+    null;
+}
+
+function cancelRemove(): void {
+  pendingRemoval.value = null;
+}
+
+function confirmRemove(): void {
+  const pending = pendingRemoval.value;
+  if (pending === null || props.busy) {
+    return;
+  }
+  emit("remove", pending.repositoryId);
+  // 成功后 App.vue 会重载设置；这里先收起确认块，避免重复点击发出第二次命令。
+  pendingRemoval.value = null;
+}
 </script>
 
 <template>
@@ -124,7 +157,9 @@ function requestToggle(repositoryId: string, enabled: boolean): void {
             :repository="repository"
             :busy="busy"
             interactive
+            removable
             @toggle="requestToggle"
+            @remove="requestRemove"
           />
         </ul>
         <EmptyPanel
@@ -139,6 +174,42 @@ function requestToggle(repositoryId: string, enabled: boolean): void {
             <FolderOpened />
           </template>
         </EmptyPanel>
+
+        <div
+          v-if="pendingRemoval"
+          class="mt-3 grid gap-2 rounded-lg border border-line bg-canvas/40 p-3"
+          data-repo-remove-confirm
+        >
+          <p class="m-0 text-meta font-medium text-ink">
+            {{
+              t("repositories.removeConfirmTitle", {
+                path: pendingRemoval.canonicalPath,
+              })
+            }}
+          </p>
+          <p class="m-0 text-caption leading-relaxed text-ink-muted">
+            {{ t("repositories.removeConfirmHint") }}
+          </p>
+          <div class="flex flex-wrap items-center gap-2">
+            <el-button
+              type="danger"
+              size="small"
+              :disabled="busy"
+              data-repo-remove-confirm-button
+              @click="confirmRemove"
+            >
+              {{ t("repositories.removeConfirm") }}
+            </el-button>
+            <el-button
+              size="small"
+              :disabled="busy"
+              data-repo-remove-cancel
+              @click="cancelRemove"
+            >
+              {{ t("repositories.removeCancel") }}
+            </el-button>
+          </div>
+        </div>
       </SurfaceCard>
 
       <SurfaceCard :title="t('repositories.addTitle')">

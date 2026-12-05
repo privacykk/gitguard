@@ -157,6 +157,20 @@ export async function addRepository(
 }
 
 /**
+ * 移除仓库登记并卸载它的 Hook。
+ *
+ * 卸载失败（例如 Hook 已被其它工具替换）时后端回 `hook_uninstall_failed`
+ * 并保留登记记录：前端只展示这个码，不自行删记录，也不直接删 Hook 文件。
+ */
+export async function removeRepository(repositoryId: string): Promise<void> {
+  try {
+    await invoke("remove_repository", { repositoryId });
+  } catch (reason) {
+    throw toCommandError(reason);
+  }
+}
+
+/**
  * 打开系统文件夹选择器并返回用户选中的目录。
  *
  * 取消选择（返回 null）或返回非字符串时一律当作「没有选择」，

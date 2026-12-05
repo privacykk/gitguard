@@ -205,6 +205,12 @@ const enUS = {
     browsing: "Opening…",
     addWithProtection: "Enable push protection after adding",
     toggleLabel: "Push protection for {path}",
+    removeButton: "Remove",
+    removeConfirmTitle: "Remove the repository {path}?",
+    removeConfirmHint:
+      "This uninstalls the GitGuard pre-push hook and deletes the registration entry. If another hook existed before installation it is restored; if the hook has been replaced by another tool, uninstalling is refused and the entry is kept.",
+    removeConfirm: "Remove repository",
+    removeCancel: "Cancel",
     note: "An existing pre-push hook is first backed up as pre-push.gitguard-backup before the chained script is written. Adding an already registered repository only refreshes its hook script; the protection switch stays as configured in the list.",
   },
   policies: {
@@ -410,6 +416,8 @@ const enUS = {
       emergency_push_changed: "Emergency switch toggled",
       confirmation_timeout_changed: "Confirmation timeout changed",
       branch_rules_changed: "Branch rules changed",
+      hook_installed: "Push hook installed",
+      hook_removed: "Push hook removed",
       unknown: "Unknown configuration change",
     },
     reasons: {
@@ -506,6 +514,8 @@ const enUS = {
     configuration_write_failed: "The configuration file could not be written.",
     repository_not_found: "No configuration entry for that repository.",
     hook_install_failed: "Installing the hook failed.",
+    hook_uninstall_failed:
+      "Uninstalling the hook failed, so the repository is still registered and its hook file was left untouched.",
     cli_binary_not_found:
       "The gitguard CLI could not be found, so the hook was not written.",
     not_a_repository: "The selected path is not a Git repository.",
@@ -543,6 +553,8 @@ const enUS = {
         "Refresh the settings page; the repository may have been removed from the list.",
       hook_install_failed:
         "Make sure .git/hooks is writable, then add the repository again from Repositories.",
+      hook_uninstall_failed:
+        "Check whether .git/hooks/pre-push was replaced by another tool or edited by hand; fix that file, then try removing again.",
       cli_binary_not_found:
         "Keep the gitguard CLI next to the desktop app, or set GITGUARD_CLI_PATH.",
       not_a_repository:

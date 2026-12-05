@@ -198,6 +198,12 @@ const zhCN = {
     browsing: "正在打开…",
     addWithProtection: "添加后启用推送保护",
     toggleLabel: "推送保护：{path}",
+    removeButton: "移除",
+    removeConfirmTitle: "移除仓库「{path}」？",
+    removeConfirmHint:
+      "将卸载 GitGuard 的推送拦截脚本并删除这条登记记录。安装前已有其它 Hook 时会还原成你原本的脚本；如果 Hook 已被其它工具替换，卸载会被拒绝，记录也会保留。",
+    removeConfirm: "确认移除",
+    removeCancel: "取消",
     note: "仓库里已有的其它 pre-push Hook 会先备份为 pre-push.gitguard-backup，再写入链式调用脚本。已登记的仓库再次添加只会刷新 Hook 脚本，保护开关沿用列表中的设置。",
   },
   policies: {
@@ -378,6 +384,8 @@ const zhCN = {
       emergency_push_changed: "切换紧急禁用",
       confirmation_timeout_changed: "修改确认超时",
       branch_rules_changed: "修改分支规则",
+      hook_installed: "安装推送拦截脚本",
+      hook_removed: "卸载推送拦截脚本",
       unknown: "未知配置变更",
     },
     reasons: {
@@ -468,6 +476,8 @@ const zhCN = {
     configuration_write_failed: "无法写入配置文件。",
     repository_not_found: "找不到该仓库的配置记录。",
     hook_install_failed: "Hook 安装失败。",
+    hook_uninstall_failed:
+      "卸载 Hook 失败，仓库仍保留在登记列表中（未改动它的 Hook 文件）。",
     cli_binary_not_found: "找不到 gitguard CLI，无法写入 Hook。",
     not_a_repository: "所选路径不是 Git 仓库。",
     path_not_absolute:
@@ -494,6 +504,8 @@ const zhCN = {
       repository_not_found: "刷新设置页；该仓库可能已被移出登记列表。",
       hook_install_failed:
         "确认仓库的 .git/hooks 可写，然后在仓库管理中重新添加该仓库。",
+      hook_uninstall_failed:
+        "检查仓库的 .git/hooks/pre-push 是否已被其它工具替换或手动改动；先处理这个文件，再试一次移除。",
       cli_binary_not_found:
         "确认 gitguard CLI 与桌面端在同一目录，或设置 GITGUARD_CLI_PATH。",
       not_a_repository: "选择包含 .git 的目录；子目录也必须在 Git 仓库内。",

@@ -66,6 +66,24 @@ pub fn add_or_update_repo(
     &mut config.repositories[index]
 }
 
+/// 按仓库 id 移除登记记录。
+///
+/// 返回是否真的删掉了一条记录：未知 id 返回 `false`，调用方据此区分
+/// 「已移除」与「记录本来就不存在」，不会把两者混成同一个成功。
+///
+/// 只删除仓库自己的记录（含绑定模式、分支规则与 remote 快照），
+/// 不动全局设置与身份登记表。是否已经卸载 Hook 由调用方负责——
+/// 本层不执行 Git，也不碰仓库目录里的文件。
+///
+/// 调用方修改完配置后需要再调用 [`crate::save_config`] 才会落到磁盘。
+pub fn remove_repo(config: &mut AppConfig, repository_id: &str) -> bool {
+    let before = config.repositories.len();
+    config
+        .repositories
+        .retain(|repo| repo.repository_id != repository_id);
+    config.repositories.len() != before
+}
+
 /// 按 id / 规范路径解析仓库登记记录的结果。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RepositoryMatch<'a> {

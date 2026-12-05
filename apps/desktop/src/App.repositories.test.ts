@@ -176,3 +176,82 @@ describe("App", () => {
     );
   });
 });
+
+describe("repository removal", () => {
+  it("asks for confirmation before removing a repository", async () => {
+    const app = mountApp();
+    await flushPromises();
+    await openView(app, "repositories");
+
+    // 点「移除」只是展开确认块，不发送任何命令。
+    expect(app.find("[data-repo-remove-confirm]").exists()).toBe(false);
+    await app.get("[data-repo-remove]").trigger("click");
+    await flushPromises();
+
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "remove_repository",
+      expect.anything(),
+    );
+    expect(app.get("[data-repo-remove-confirm]").text()).toContain(
+      REPOSITORY.canonicalPath,
+    );
+  });
+
+  it("removes the repository after the inline confirmation and refreshes settings", async () => {
+    const app = mountApp();
+    await flushPromises();
+    await openView(app, "repositories");
+
+    const settingsCallsBefore = mocks.invoke.mock.calls.filter(
+      ([command]) => command === "get_settings",
+    ).length;
+
+    await app.get("[data-repo-remove]").trigger("click");
+    await app.get("[data-repo-remove-confirm-button]").trigger("click");
+    await flushPromises();
+
+    expect(mocks.invoke).toHaveBeenCalledWith("remove_repository", {
+      repositoryId: "repo-1",
+    });
+    const settingsCallsAfter = mocks.invoke.mock.calls.filter(
+      ([command]) => command === "get_settings",
+    ).length;
+    expect(settingsCallsAfter).toBeGreaterThan(settingsCallsBefore);
+  });
+
+  it("cancels the inline confirmation without sending a command", async () => {
+    const app = mountApp();
+    await flushPromises();
+    await openView(app, "repositories");
+
+    await app.get("[data-repo-remove]").trigger("click");
+    await app.get("[data-repo-remove-cancel]").trigger("click");
+    await flushPromises();
+
+    expect(app.find("[data-repo-remove-confirm]").exists()).toBe(false);
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "remove_repository",
+      expect.anything(),
+    );
+  });
+
+  it("shows the stable uninstall error and keeps the row when the hook cannot be removed", async () => {
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "remove_repository"
+        ? Promise.reject({ code: "hook_uninstall_failed" })
+        : defaultInvoke(command),
+    );
+
+    const app = mountApp();
+    await flushPromises();
+    await openView(app, "repositories");
+
+    await app.get("[data-repo-remove]").trigger("click");
+    await app.get("[data-repo-remove-confirm-button]").trigger("click");
+    await flushPromises();
+
+    expect(app.text()).toContain(i18n.global.t("errors.hook_uninstall_failed"));
+    // 失败时不得自行把这一行从列表里去掉：真实状态始终来自 Rust 返回的配置。
+    expect(app.text()).toContain(REPOSITORY.canonicalPath);
+  });
+});

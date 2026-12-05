@@ -1,9 +1,9 @@
 use std::fs;
 
 use super::*;
-use crate::identity::{add_or_update_identity, set_repo_binding};
+use crate::identity::{add_or_update_identity, set_default_identity, set_repo_binding};
 use crate::model::{BindingMode, HookStatus};
-use crate::store::load_config_from;
+use crate::store::{load_config_from, save_config_to};
 use crate::test_support::{new_id, temp_config_path, tempdir};
 use crate::validation::MAX_BRANCH_PATTERN_WILDCARDS;
 use gitguard_core::Decision;
@@ -116,6 +116,79 @@ fn a_repository_id_without_a_record_must_not_fall_back_to_allow() {
         resolve_repository(&config, "/repos/a", None),
         RepositoryMatch::Unregistered
     );
+}
+
+#[test]
+fn remove_repo_deletes_only_the_matching_record() {
+    let mut config = AppConfig::default();
+    let first = new_id();
+    let second = new_id();
+    add_or_update_repo(&mut config, "/repos/a".into(), first.clone(), true);
+    add_or_update_repo(&mut config, "/repos/b".into(), second.clone(), false);
+
+    assert!(remove_repo(&mut config, &first), "已登记的 id 应移除成功");
+    assert_eq!(config.repositories.len(), 1, "只移除命中的那一条");
+    assert!(
+        find_repo(&config, "/repos/a").is_none(),
+        "被移除的路径不应还能查到"
+    );
+    // 其余记录连同自己的开关一起保留。
+    let remaining = find_repo(&config, "/repos/b").expect("another record should stay");
+    assert_eq!(remaining.repository_id, second);
+    assert!(!remaining.push_confirmation_enabled);
+
+    // 未知 id 返回 false，且不改动任何记录（重复调用同样是 false）。
+    assert!(!remove_repo(&mut config, &new_id()));
+    assert!(!remove_repo(&mut config, &first));
+    assert_eq!(config.repositories.len(), 1);
+}
+
+#[test]
+fn remove_repo_drops_the_binding_and_snapshot_with_the_record() {
+    let dir = tempdir();
+    let path = temp_config_path(dir.path());
+    let mut config = AppConfig::default();
+    let repo_id = new_id();
+    add_or_update_repo(&mut config, "/repos/a".into(), repo_id.clone(), true);
+    let identity_id = new_id();
+    add_or_update_identity(
+        &mut config,
+        identity_id.clone(),
+        String::new(),
+        "Ada".into(),
+        "ada@example.com".into(),
+        1,
+    );
+    set_default_identity(&mut config, Some(identity_id.as_str())).expect("set default identity");
+    set_repo_binding(
+        &mut config,
+        &repo_id,
+        BindingMode::Explicit,
+        Some(&identity_id),
+    )
+    .expect("bind");
+    set_remote_snapshot(
+        &mut config,
+        &repo_id,
+        vec![RemoteRecord {
+            name: "origin".into(),
+            url: "https://example.com/a.git".into(),
+            fetch_url: None,
+        }],
+    )
+    .expect("snapshot");
+
+    assert!(remove_repo(&mut config, &repo_id));
+
+    // 仓库自己的绑定、规则与快照随记录消失；全局默认身份与身份登记表不受影响。
+    save_config_to(&config, &path).expect("save config");
+    let reloaded = load_config_from(&path).expect("reload config");
+    assert!(reloaded.repositories.is_empty());
+    assert_eq!(
+        reloaded.global.default_identity_id.as_deref(),
+        Some(identity_id.as_str())
+    );
+    assert_eq!(reloaded.identities.len(), 1);
 }
 
 #[test]

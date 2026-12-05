@@ -134,7 +134,7 @@ fn configuration_changes_write_one_config_event_per_command() {
         .expect("repository should be added");
     let repository_id = view.repository_id.clone();
 
-    // 五个命令都在 persist 成功后各写一行；登记仓库本身不属于这批动作。
+    // 登记仓库写一行 hook_installed，其余五个命令在 persist 成功后各写一行。
     state
         .set_protection(&repository_id, false)
         .expect("toggle repository protection");
@@ -168,6 +168,7 @@ fn configuration_changes_write_one_config_event_per_command() {
     assert_eq!(
         actions,
         vec![
+            "hook_installed",
             "repository_protection_changed",
             "unregistered_protection_changed",
             "emergency_push_changed",
@@ -183,8 +184,12 @@ fn configuration_changes_write_one_config_event_per_command() {
     );
     assert_eq!(tail.skipped_lines, 0, "写入的行都应可解析");
 
-    // 只记「哪个配置变了」：涉及仓库的两条带规范路径与 id，其余没有 target。
-    let repo_changes = [&tail.config_events[0], &tail.config_events[4]];
+    // 只记「哪个配置变了」：涉及仓库的三条带规范路径与 id，其余没有 target。
+    let repo_changes = [
+        &tail.config_events[0],
+        &tail.config_events[1],
+        &tail.config_events[5],
+    ];
     for event in repo_changes {
         assert_eq!(
             event.target_label.as_deref(),
@@ -193,7 +198,7 @@ fn configuration_changes_write_one_config_event_per_command() {
         assert_eq!(event.target_id.as_deref(), Some(repository_id.as_str()));
         assert_eq!(event.repository_id.as_deref(), Some(repository_id.as_str()));
     }
-    for event in &tail.config_events[1..4] {
+    for event in &tail.config_events[2..5] {
         assert!(event.target_label.is_none());
         assert!(event.target_id.is_none());
         assert!(event.repository_id.is_none());
@@ -201,7 +206,7 @@ fn configuration_changes_write_one_config_event_per_command() {
 
     // 审计页视图按「新 → 旧」展示，并带上 configEvents 字段给前端校验。
     let log = state.audit_log();
-    assert_eq!(log.config_events.len(), 5);
+    assert_eq!(log.config_events.len(), 6);
     assert_eq!(
         log.config_events[0].action, "branch_rules_changed",
         "最新的配置变更应排在最前"
@@ -226,6 +231,6 @@ fn configuration_changes_write_one_config_event_per_command() {
     let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit log");
     assert!(tail.events.is_empty(), "失败的配置变更不得产生推送事件");
     assert!(tail.identity_events.is_empty());
-    assert_eq!(tail.config_events.len(), 5, "失败的配置变更不得写审计事件");
+    assert_eq!(tail.config_events.len(), 6, "失败的配置变更不得写审计事件");
     assert_eq!(tail.skipped_lines, 0);
 }

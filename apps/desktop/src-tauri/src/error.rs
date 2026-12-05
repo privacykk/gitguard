@@ -9,6 +9,8 @@ pub(crate) const ERROR_CONFIGURATION_UNREADABLE: &str = "configuration_unreadabl
 pub(crate) const ERROR_CONFIGURATION_WRITE_FAILED: &str = "configuration_write_failed";
 pub(crate) const ERROR_REPOSITORY_NOT_FOUND: &str = "repository_not_found";
 pub(crate) const ERROR_HOOK_INSTALL_FAILED: &str = "hook_install_failed";
+/// 卸载 Hook 失败（例如 Hook 已被其它工具替换）：配置记录必须保留，由用户先处理。
+pub(crate) const ERROR_HOOK_UNINSTALL_FAILED: &str = "hook_uninstall_failed";
 pub(crate) const ERROR_CLI_NOT_FOUND: &str = "cli_binary_not_found";
 pub(crate) const ERROR_NOT_A_REPOSITORY: &str = "not_a_repository";
 /// 用户填写的路径不是绝对路径：相对路径会按桌面端进程的当前目录解析，结果不可预期。

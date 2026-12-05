@@ -12,6 +12,7 @@ import {
   listenOpenSettings,
   listenPushRequests,
   removeIdentity,
+  removeRepository,
   saveIdentity,
   setAppMenu,
   setBranchRules,
@@ -389,6 +390,25 @@ async function handleAddRepository(
   }
 }
 
+/**
+ * 移除仓库登记并卸载 Hook。
+ *
+ * 后端先卸载 Hook、再删配置记录：卸载失败时回 `hook_uninstall_failed`
+ * 并保留记录，这里只展示错误码，不自行把这一行从列表里去掉。
+ */
+async function handleRemoveRepository(repositoryId: string): Promise<void> {
+  busy.value = true;
+  clearError();
+  try {
+    await removeRepository(repositoryId);
+    await loadSettings();
+  } catch (reason) {
+    setError(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+
 /** 修改「未登记的仓库是否需要推送确认」；不影响已登记仓库。 */
 async function handleSetUnregisteredProtection(enabled: boolean): Promise<void> {
   busy.value = true;
@@ -695,6 +715,7 @@ async function handleSyncRemotes(repositoryId: string): Promise<void> {
             :busy="busy"
             @add="handleAddRepository"
             @toggle="handleToggleProtection"
+            @remove="handleRemoveRepository"
             @failed="setError"
           />
           <PoliciesView

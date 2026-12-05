@@ -113,6 +113,150 @@ fn add_repository_reports_not_a_repository_for_plain_directories() {
 }
 
 #[test]
+fn removing_a_repository_uninstalls_the_hook_and_drops_the_record() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+    let repo = TestRepo::new();
+    let cli = temp.path().join("gitguard");
+    fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+    let view = state
+        .add_repository(&repo.root, &cli, true)
+        .expect("repository should be added");
+    let paths = gitguard_hook::hook_paths(&repo.root).expect("resolve hook paths");
+    assert!(paths.hook.exists(), "登记后 Hook 应已写入");
+
+    state
+        .remove_repository(&view.repository_id)
+        .expect("repository should be removed");
+
+    assert!(!paths.hook.exists(), "卸载后 Hook 文件必须消失");
+    assert!(!paths.backup.exists(), "用户原本没有 Hook，不应留下备份");
+    assert!(
+        state.settings().repositories.is_empty(),
+        "内存里的登记记录必须一并移除"
+    );
+    let persisted = gitguard_config::load_config_from(&temp.path().join("config.json"))
+        .expect("saved config should load");
+    assert!(
+        persisted.repositories.is_empty(),
+        "落盘后的配置也不能再有这条记录"
+    );
+
+    // 审计里应留下「安装 → 卸载」两条配置事件，且都指向同一条记录。
+    let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit log");
+    let actions: Vec<&str> = tail
+        .config_events
+        .iter()
+        .map(|event| event.action.as_str())
+        .collect();
+    assert_eq!(actions, vec!["hook_installed", "hook_removed"]);
+    for event in &tail.config_events {
+        assert_eq!(event.result_code, "ok");
+        assert_eq!(
+            event.target_id.as_deref(),
+            Some(view.repository_id.as_str())
+        );
+        assert_eq!(
+            event.repository_id.as_deref(),
+            Some(view.repository_id.as_str())
+        );
+        assert_eq!(
+            event.target_label.as_deref(),
+            Some(view.canonical_path.as_str())
+        );
+    }
+
+    // 已经移除的记录不能重复「成功」。
+    assert!(matches!(
+        state.remove_repository(&view.repository_id),
+        Err(error) if error.code == ERROR_REPOSITORY_NOT_FOUND
+    ));
+    let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit log");
+    assert_eq!(tail.config_events.len(), 2, "失败的移除不得写审计事件");
+}
+
+#[test]
+fn removing_a_repository_restores_the_users_own_hook() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+    let repo = TestRepo::new();
+    let cli = temp.path().join("gitguard");
+    fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+    let paths = gitguard_hook::hook_paths(&repo.root).expect("resolve hook paths");
+    fs::create_dir_all(&paths.hooks_dir).expect("create hook directory");
+    fs::write(&paths.hook, "#!/bin/sh\necho user hook\n").expect("write user hook");
+
+    let view = state
+        .add_repository(&repo.root, &cli, true)
+        .expect("repository should be added");
+    state
+        .remove_repository(&view.repository_id)
+        .expect("repository should be removed");
+
+    // 卸载走的是 uninstall_hook：用户原本的 Hook 被还原，而不是被删掉。
+    let restored = fs::read_to_string(&paths.hook).expect("read restored hook");
+    assert!(restored.contains("echo user hook"), "{restored}");
+    assert!(!paths.backup.exists(), "还原后不应残留备份");
+}
+
+#[test]
+fn a_foreign_hook_blocks_removal_and_keeps_the_record() {
+    // 卸载失败绝不能静默删掉配置记录：用户会同时失去登记与「这里还有别的 Hook」这条线索。
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+    let repo = TestRepo::new();
+    let cli = temp.path().join("gitguard");
+    fs::write(&cli, "#!/bin/sh\n").expect("create fake cli");
+    let view = state
+        .add_repository(&repo.root, &cli, true)
+        .expect("repository should be added");
+
+    let paths = gitguard_hook::hook_paths(&repo.root).expect("resolve hook paths");
+    fs::write(&paths.hook, "#!/bin/sh\necho replaced by another tool\n")
+        .expect("replace the hook with foreign content");
+
+    let error = state
+        .remove_repository(&view.repository_id)
+        .expect_err("a foreign hook must not be removed");
+    assert_eq!(error.code, ERROR_HOOK_UNINSTALL_FAILED);
+
+    let content = fs::read_to_string(&paths.hook).expect("read the foreign hook");
+    assert!(content.contains("replaced by another tool"), "{content}");
+    assert_eq!(
+        state.settings().repositories.len(),
+        1,
+        "卸载失败必须保留内存里的记录"
+    );
+    let persisted = gitguard_config::load_config_from(&temp.path().join("config.json"))
+        .expect("saved config should load");
+    assert_eq!(
+        persisted.repositories.len(),
+        1,
+        "卸载失败必须保留落盘后的记录"
+    );
+
+    // 失败的命令不写审计：只有登记时的那条 hook_installed。
+    let tail = gitguard_audit::read_events_from(&state.audit_path, 50).expect("read audit log");
+    let actions: Vec<&str> = tail
+        .config_events
+        .iter()
+        .map(|event| event.action.as_str())
+        .collect();
+    assert_eq!(actions, vec!["hook_installed"]);
+}
+
+#[test]
+fn removing_an_unknown_repository_is_rejected() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let state = temp_state(&temp);
+
+    assert!(matches!(
+        state.remove_repository("missing-id"),
+        Err(error) if error.code == ERROR_REPOSITORY_NOT_FOUND
+    ));
+}
+
+#[test]
 fn protection_and_timeout_changes_are_persisted() {
     let temp = tempfile::tempdir().expect("create temporary directory");
     let state = temp_state(&temp);
